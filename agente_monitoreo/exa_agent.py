@@ -32,7 +32,7 @@ from win_shell import (
     start_input_counter,
 )
 
-AGENT_VERSION = "2.14.8-flet"
+AGENT_VERSION = "2.14.9-flet"
 TAREA_PROYECTOS = {
     "": "Sin proyecto",
     "relavera": "Exa Relavera",
@@ -376,6 +376,7 @@ class ExaMonitorApp:
         self.sesion_monitor = ""
         self.tasks_list: list = []
         self.capacitaciones: list = []
+        self.puede_crear_capacitacion = False
         self.is_authenticated = False
         self.running = True
         self.admin_mon_active = 0
@@ -970,11 +971,18 @@ class ExaMonitorApp:
             on_change=self._on_workspace_tab_change,
         )
         self.tab_activo = ft.Container(content=self.card_activa, visible=True)
+        self.btn_new_training = ft.FilledButton(
+            "Nueva capacitación", icon=ft.Icons.ADD,
+            visible=False, on_click=self._abrir_formulario_capacitacion,
+        )
         self.tab_capacitaciones = ft.Container(
             content=self._card(
+                ft.Row([
                     ft.Text("Capacitaciones", size=15, weight=ft.FontWeight.BOLD, color=C["text"]),
-                    self.capacitaciones_list_view,
-                ), visible=False,
+                    self.btn_new_training,
+                ], alignment=ft.MainAxisAlignment.SPACE_BETWEEN, wrap=True),
+                self.capacitaciones_list_view,
+            ), visible=False,
         )
         self.tab_tareas = ft.Container(
             content=ft.Column([
@@ -1278,7 +1286,9 @@ class ExaMonitorApp:
     def _api_post(self, data: dict, timeout: int = 20) -> dict:
         url = build_api_url(self.config.get("server_url"), self.config.get("api_path"))
         headers = None
-        if self.sesion_monitor and data.get("accion") in ("crear_tarea", "editar_proyecto_tarea"):
+        if self.sesion_monitor and data.get("accion") in (
+            "crear_tarea", "editar_proyecto_tarea", "opciones_capacitacion", "crear_capacitacion",
+        ):
             headers = {"X-Exa-Monitor-Session": self.sesion_monitor}
         resp = requests.post(url, data=data, headers=headers, timeout=timeout)
         return resp.json()
@@ -3315,6 +3325,7 @@ class ExaMonitorApp:
 
     def _apply_rol_ui(self):
         self.btn_new_task.visible = bool(self.permisos_tarea.get("crear"))
+        self.btn_new_training.visible = self.puede_crear_capacitacion
         self.dd_estado.visible = self._es_encargado()
         self.estado_filtro_box.visible = self._es_encargado()
         if self._es_encargado():
@@ -3370,6 +3381,115 @@ class ExaMonitorApp:
             self.card_activa.visible = True
             self.seg_bandeja.visible = True
             self.seg_tipo.visible = True
+
+    async def _abrir_formulario_capacitacion(self, _e):
+        if self.btn_new_training.disabled:
+            return
+        self.btn_new_training.disabled = True
+        self.page.update()
+        try:
+            result = await asyncio.to_thread(self._api_post, {"accion": "opciones_capacitacion"})
+            if result.get("status") != "ok":
+                self._show_info("Nueva capacitación", result.get("mensaje") or "No se pudo cargar el formulario.")
+                return
+            self._mostrar_formulario_capacitacion(result.get("data") or {})
+        except Exception as err:
+            print("formulario de capacitación:", err)
+            self._show_info("Nueva capacitación", "No se pudo cargar el formulario.")
+        finally:
+            self.btn_new_training.disabled = False
+            self.page.update()
+
+    def _mostrar_formulario_capacitacion(self, opciones: dict):
+        proyectos = opciones.get("proyectos") or []
+        puede_delegar = bool(opciones.get("puede_delegar"))
+        miembros = opciones.get("miembros") or []
+        proyecto = ft.Dropdown(
+            label="Proyecto", value=proyectos[0]["id"] if proyectos else None,
+            options=[ft.DropdownOption(key=p["id"], text=p["nombre"]) for p in proyectos],
+        )
+        responsable = ft.Dropdown(
+            label="Quién hace la capacitación",
+            hint_text="Selecciona un miembro" if miembros else "Sin miembros disponibles",
+            options=[ft.DropdownOption(key=str(m["Per_Cod"]), text=m["Nombre"]) for m in miembros],
+            disabled=not miembros,
+        )
+        responsable_propio = ft.TextField(
+            label="Responsable", value=opciones.get("responsable_propio") or "Tú", read_only=True,
+        )
+        titulo = ft.TextField(label="Título", max_length=255)
+        empresa = ft.TextField(label="Empresa", max_length=180)
+        cliente = ft.TextField(label="Cliente", max_length=180)
+        fecha = ft.TextField(label="Fecha (AAAA-MM-DD)", value=date.today().isoformat())
+        hora = ft.TextField(label="Hora local (HH:MM)", value="09:00")
+        duracion = ft.TextField(label="Duración en minutos", value="60", keyboard_type=ft.KeyboardType.NUMBER)
+        error = ft.Text(visible=False, color=C["danger_fg"])
+        cancelar = ft.TextButton("Cancelar", on_click=lambda _e: self.page.pop_dialog())
+        puede_guardar = bool(proyectos) and (not puede_delegar or bool(miembros))
+
+        def mostrar_error(mensaje):
+            error.value = mensaje
+            error.visible = True
+            self.page.update()
+
+        async def guardar_capacitacion(_e):
+            if guardar.disabled:
+                return
+            campos = {"titulo": titulo.value.strip(), "empresa": empresa.value.strip(), "cliente": cliente.value.strip()}
+            if not all(campos.values()):
+                mostrar_error("Completa título, empresa y cliente.")
+                return
+            if not proyecto.value or (puede_delegar and not responsable.value):
+                mostrar_error("Selecciona el proyecto y el responsable.")
+                return
+            try:
+                inicio = datetime.strptime(f"{fecha.value.strip()} {hora.value.strip()}", "%Y-%m-%d %H:%M")
+                minutos = int(duracion.value.strip())
+                if not 1 <= minutos <= 10080:
+                    raise ValueError()
+            except ValueError:
+                mostrar_error("Indica una fecha y hora válidas y una duración de 1 a 10080 minutos.")
+                return
+
+            guardar.disabled = cancelar.disabled = True
+            error.visible = False
+            self.page.update()
+            try:
+                result = await asyncio.to_thread(self._api_post, {
+                    "accion": "crear_capacitacion", **campos,
+                    "proyecto": proyecto.value,
+                    "responsablePerCod": responsable.value or "",
+                    "inicio": inicio.astimezone(timezone.utc).isoformat(),
+                    "duracionMin": str(minutos),
+                })
+            except Exception as err:
+                print("guardar capacitación:", err)
+                guardar.disabled = cancelar.disabled = False
+                mostrar_error("No se pudo confirmar el guardado. Actualiza la lista y revisa si aparece la capacitación.")
+                return
+            if result.get("status") != "ok":
+                guardar.disabled = cancelar.disabled = False
+                mostrar_error(result.get("mensaje") or "No se pudo programar la capacitación.")
+                return
+
+            self.page.pop_dialog()
+            self._show_info("Capacitación programada", campos["titulo"])
+            self.page.run_thread(self._manual_refresh)
+
+        guardar = ft.FilledButton("Guardar capacitación", disabled=not puede_guardar, on_click=guardar_capacitacion)
+        self.page.show_dialog(ft.AlertDialog(
+            modal=True,
+            bgcolor=C["card"],
+            title=ft.Text("Nueva capacitación"),
+            content=ft.Column([
+                proyecto, responsable if puede_delegar else responsable_propio,
+                titulo, empresa, cliente,
+                ft.Row([ft.Container(content=fecha, expand=True), ft.Container(content=hora, expand=True)]),
+                duracion, error,
+            ], width=dialog_content_width(self.page.window.width, 480), tight=True,
+                scroll=ft.ScrollMode.AUTO, horizontal_alignment=ft.CrossAxisAlignment.STRETCH),
+            actions=[cancelar, guardar],
+        ))
 
     def _refresh_capacitaciones_ui(self):
         self.capacitaciones_list_view.controls.clear()
@@ -3472,6 +3592,7 @@ class ExaMonitorApp:
                 self.dev_data = dev
                 self.tasks_list = tasks
                 self.capacitaciones = payload.get("capacitaciones") or []
+                self.puede_crear_capacitacion = bool(payload.get("puede_crear_capacitacion"))
                 self.asignables = payload.get("asignables") or []
                 self.equipo = payload.get("equipo") or self.asignables or []
                 self.permisos_tarea = payload.get("permisos_tarea") or {}
@@ -3562,6 +3683,7 @@ class ExaMonitorApp:
             self.permitir_salir = int(payload.get("Mon_Permitir_Salir", self.permitir_salir))
             self.tasks_list = payload.get("mis_tareas") or payload.get("tareas") or []
             self.capacitaciones = payload.get("capacitaciones") or []
+            self.puede_crear_capacitacion = bool(payload.get("puede_crear_capacitacion"))
             if payload.get("Rol") and isinstance(self.dev_data, dict):
                 self.dev_data["Rol"] = payload.get("Rol")
             if payload.get("permisos_tarea") is not None:

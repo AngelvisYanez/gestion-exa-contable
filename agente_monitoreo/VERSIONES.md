@@ -6,6 +6,7 @@ La versión vigente del código es `AGENT_VERSION` en `exa_agent.py`.
 
 | Versión | Ejecutable local | Qué cambió |
 | --- | --- | --- |
+| 2.14.9-flet | `dist/v2.14.9/ExaMonitor.exe` | Permite programar capacitaciones para Ofsercont o Relavera y elegir un responsable del equipo según los permisos de Gestión. |
 | 2.14.8-flet | `dist/v2.14.8/ExaMonitor.exe` | Corrige el icono de tickets vinculados que cerraba el detalle de tareas con error. Los tickets convertidos en tarea muestran la tarea vinculada y solo se resuelven al llegar la tarea al 100%. |
 | 2.14.7-flet | `dist/v2.14.7/ExaMonitor.exe` | Selección de proyecto al crear una tarea, etiqueta en el detalle y edición según los permisos de Gestión. |
 | 2.14.6-flet | `dist/v2.14.6-tabs/ExaMonitor.exe` | Pestañas Trabajo activo, Tareas del equipo y Capacitaciones. La lista sincronizada con Gestión muestra proyecto, responsable, empresa, cliente, fecha, duración y estado. |

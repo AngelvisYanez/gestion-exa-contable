@@ -1,5 +1,6 @@
 import { NextRequest } from "next/server";
-import { nombreProyectoCapacitacion } from "@/lib/capacitaciones-proyectos";
+import { CAPACITACION_PROYECTOS, nombreProyectoCapacitacion } from "@/lib/capacitaciones-proyectos";
+import { CapacitacionInvalidaError, crearCapacitacion, listResponsablesCapacitacion } from "@/lib/capacitaciones";
 import { assertApiKey, isUploadedFile, jsonRes, pick, readBody } from "@/lib/api";
 import { authenticateByCedula } from "@/lib/auth/exaLogin";
 import { createMonitorSessionToken, getMonitorSession } from "@/lib/auth/session";
@@ -22,7 +23,7 @@ import {
   upsertPresencia,
 } from "@/lib/monitoreo";
 import { ensureMonitoreoSchema } from "@/lib/monitoreo-global";
-import { esPerCodEnGestion } from "@/lib/panel-usuarios";
+import { esPerCodEnGestion, findPanelActivo } from "@/lib/panel-usuarios";
 import { registrarConexionDiaria } from "@/lib/monitoreo-conexiones";
 import { parseAsignadosTicket, parsePerCodsTarea } from "@/lib/monitoreo-asignacion";
 import {
@@ -71,7 +72,7 @@ async function monitorHasPermission(
   const permissions = await loadRolePermissions(tasksDbDis(), role);
   return hasRolePermission({ role, permissions }, key);
 }
-async function monitorTaskPermissions(
+async function monitorWorkspacePermissions(
   prisma: Parameters<typeof resolvePanelRol>[0],
   perCod: number,
   roleHint?: string | null
@@ -83,6 +84,7 @@ async function monitorTaskPermissions(
     crear: hasRolePermission({ role, permissions }, "tareas.crear"),
     editar: hasRolePermission({ role, permissions }, "tareas.editar"),
     asignar: canAssignWork(role) && hasRolePermission({ role, permissions }, "tareas.asignar"),
+    puede_crear_capacitacion: hasRolePermission({ role, permissions }, "capacitaciones.ver"),
   };
 }
 // Auto-purga NO en hot path: satura MySQL. Ejecutar desde Config → ExaMonitor.
@@ -142,6 +144,55 @@ async function capacitacionesMonitor() {
   }));
 }
 
+async function gestionarCapacitacionMonitor(
+  req: NextRequest,
+  prisma: ReturnType<typeof getPrisma>,
+  consulta: boolean,
+  campo: (nombre: string) => string,
+) {
+  if (req.method !== "POST") return jsonRes("error", "Usa POST para programar capacitaciones.", null, 405);
+  const sesion = await getMonitorSession(req);
+  if (!sesion || sesion.usuCod <= 0 || sesion.perCod <= 0) {
+    return jsonRes("error", "Vuelve a iniciar sesión en ExaMonitor.", null, 401);
+  }
+
+  try {
+    const panel = await findPanelActivo(prisma, sesion.usuCod);
+    if (!panel) return jsonRes("error", "Tu usuario no está habilitado en la gestión.", null, 403);
+    if (panel.perCod > 0 && panel.perCod !== sesion.perCod) {
+      return jsonRes("error", "Vuelve a iniciar sesión en ExaMonitor.", null, 401);
+    }
+    const acceso = { role: panel.rol, permissions: await loadRolePermissions(tasksDbDis(), panel.rol) };
+    if (!hasRolePermission(acceso, "capacitaciones.ver")) {
+      return jsonRes("error", "Tu rol no tiene acceso a capacitaciones.", null, 403);
+    }
+    const puedeDelegar = hasRolePermission(acceso, "capacitaciones.gestionar");
+    if (consulta) {
+      return jsonRes("ok", "Opciones para programar la capacitación.", {
+        proyectos: CAPACITACION_PROYECTOS,
+        puede_delegar: puedeDelegar,
+        miembros: puedeDelegar ? await listResponsablesCapacitacion() : [],
+        responsable_propio: sesion.name,
+      });
+    }
+
+    await crearCapacitacion({
+      titulo: campo("titulo"),
+      empresa: campo("empresa"),
+      cliente: campo("cliente"),
+      proyecto: campo("proyecto"),
+      responsablePerCod: campo("responsablePerCod"),
+      inicio: campo("inicio"),
+      duracionMin: campo("duracionMin"),
+    }, sesion, puedeDelegar);
+    return jsonRes("ok", "Capacitación programada.", null, 201);
+  } catch (err) {
+    if (err instanceof CapacitacionInvalidaError) return jsonRes("error", err.message);
+    console.error("[monitoreo] capacitaciones", err);
+    return jsonRes("error", consulta ? "No se pudo cargar el formulario." : "No se pudo programar la capacitación.", null, 500);
+  }
+}
+
 async function handle(req: NextRequest) {
   const keyErr = assertApiKey(req);
   if (keyErr) return keyErr;
@@ -153,6 +204,9 @@ async function handle(req: NextRequest) {
     const dbDis = tasksDbDis();
     const empCod = tasksEmpCod();
     const prisma = getPrisma(dbDis);
+    if (accion === "opciones_capacitacion" || accion === "crear_capacitacion") {
+      return await gestionarCapacitacionMonitor(req, prisma, accion === "opciones_capacitacion", (nombre) => pick(form, json, req, nombre));
+    }
     await ensureMonitoreoSchema(prisma);
 
     if (accion === "login") {
@@ -212,7 +266,7 @@ async function handle(req: NextRequest) {
       // Equipo completo para elegir "quién ayudó" en un avance (el desarrollador
       // también puede registrar apoyo, aunque no pueda asignar trabajo).
       const equipo = await asignablesMonitor();
-      const permisos_tarea = await monitorTaskPermissions(prismaUser, row.Per_Cod, rol);
+      const { puede_crear_capacitacion, ...permisos_tarea } = await monitorWorkspacePermissions(prismaUser, row.Per_Cod, rol);
 
       return jsonRes("ok", "Desarrollador autenticado con exito.", {
         sesion_monitor: await createMonitorSessionToken(user),
@@ -230,6 +284,7 @@ async function handle(req: NextRequest) {
         asignables,
         equipo,
         capacitaciones: await capacitacionesMonitor(),
+        puede_crear_capacitacion,
         permisos_tarea,
         notificaciones,
       });
@@ -261,7 +316,7 @@ async function handle(req: NextRequest) {
       const notificaciones = mapNotificaciones(perCod, usuCod || undefined);
       const asignables = canAssignWork(rol) ? await asignablesMonitor() : [];
       const equipo = await asignablesMonitor();
-      const permisos_tarea = await monitorTaskPermissions(prisma, perCod, rol);
+      const { puede_crear_capacitacion, ...permisos_tarea } = await monitorWorkspacePermissions(prisma, perCod, rol);
 
       return jsonRes("ok", "Presencia y estado sincronizados.", {
         Mon_Activo: mapped.Mon_Activo,
@@ -275,6 +330,7 @@ async function handle(req: NextRequest) {
         asignables,
         equipo,
         capacitaciones: await capacitacionesMonitor(),
+        puede_crear_capacitacion,
         permisos_tarea,
         notificaciones,
       });
@@ -286,7 +342,7 @@ async function handle(req: NextRequest) {
       if (perCod <= 0) return jsonRes("error", "Codigo de usuario invalido.");
       const usuCod = await resolveUsuCodFromPer(prisma, perCod);
       if (!usuCod) return jsonRes("error", "Usuario sin identificador.");
-      const permisos = await monitorTaskPermissions(prisma, perCod);
+      const permisos = await monitorWorkspacePermissions(prisma, perCod);
       if (!permisos.crear) return jsonRes("error", "Tu rol no puede crear tareas.", null, 403);
       const rolCreador = normalizePanelRole(await resolvePanelRol(prisma, perCod, usuCod));
       const titulo = pick(form, json, req, "titulo").trim();
@@ -380,7 +436,7 @@ async function handle(req: NextRequest) {
       if (!usuCod) return jsonRes("error", "Usuario sin identificador.", null, 403);
       const rol = normalizePanelRole(await resolvePanelRol(prisma, perCod, usuCod));
       const acceso = await getTareaAccess(dbDis, tarCod, usuCod, perCod);
-      const permisos = await monitorTaskPermissions(prisma, perCod, rol);
+      const permisos = await monitorWorkspacePermissions(prisma, perCod, rol);
       if (!acceso || !permisos.editar || !(acceso.isCreator || canAssignWork(rol))) {
         return jsonRes("error", "No puedes editar esta tarea.", null, 403);
       }
@@ -622,7 +678,7 @@ async function handle(req: NextRequest) {
       if (!detalle) return jsonRes("error", "No se pudo cargar el detalle de la tarea.");
 
       const asignablesTarea = mesa && sinAsignar ? await asignablesMonitor() : [];
-      const permisosTarea = await monitorTaskPermissions(prisma, perCod, rol);
+      const permisosTarea = await monitorWorkspacePermissions(prisma, perCod, rol);
       return jsonRes("ok", "Detalle de tarea.", {
         tipo: "tarea",
         trabajo: {

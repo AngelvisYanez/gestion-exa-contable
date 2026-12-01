@@ -3,25 +3,25 @@ import { getSessionFromRequest } from "@/lib/auth/session";
 import { hasRolePermission } from "@/lib/auth/role-permissions";
 import { getPrisma } from "@/lib/db";
 import { CAPACITACION_PROYECTOS, nombreProyectoCapacitacion } from "@/lib/capacitaciones-proyectos";
-import { listAsignables } from "@/lib/tareas";
+import { CapacitacionInvalidaError, crearCapacitacion, listResponsablesCapacitacion } from "@/lib/capacitaciones";
 
 export const dynamic = "force-dynamic";
 type Row = { Cap_Cod: number; Cap_Titulo: string; Cap_Empresa: string; Cap_Cliente: string; Cap_Proyecto: string; Cap_Responsable_Per_Cod: number; Cap_Responsable_Nombre: string; Cap_Inicio: Date; Cap_Duracion_Min: number; Cap_Estado: string; Cap_Finalizada: Date | null; Cap_Actualizada: Date };
 const db = () => getPrisma("exa");
 const bad = (message: string, status = 400) => NextResponse.json({ success: false, message }, { status });
-const validText = (value: unknown, max: number) => typeof value === "string" && value.trim().length > 0 && value.trim().length <= max;
 
 export async function GET(req: NextRequest) {
   const session = await getSessionFromRequest(req);
   if (!session || !hasRolePermission(session, "capacitaciones.ver")) return bad("Tu rol no tiene acceso a capacitaciones.", 403);
+  const consultarMiembros = req.nextUrl.searchParams.get("view") === "miembros";
   try {
     const proyecto = req.nextUrl.searchParams.get("proyecto");
     if (proyecto && !CAPACITACION_PROYECTOS.some((p) => p.id === proyecto)) return bad("Proyecto inválido.");
-    if (req.nextUrl.searchParams.get("view") === "miembros") {
+    if (consultarMiembros) {
       if (!hasRolePermission(session, "capacitaciones.gestionar")) return bad("Tu rol no puede gestionar capacitaciones.", 403);
       if (!proyecto || !CAPACITACION_PROYECTOS.some((p) => p.id === proyecto)) return bad("Proyecto inválido.");
-      const miembros = await listAsignables(proyecto);
-      return NextResponse.json({ success: true, miembros: miembros.map((m) => ({ Per_Cod: m.Per_Cod, Nombre: m.Nombre })) });
+      const miembros = await listResponsablesCapacitacion();
+      return NextResponse.json({ success: true, miembros });
     }
     const rows = await db().$queryRaw<Row[]>`SELECT Cap_Cod, Cap_Titulo, Cap_Empresa, Cap_Cliente, Cap_Proyecto, Cap_Responsable_Per_Cod, Cap_Responsable_Nombre, Cap_Inicio, Cap_Duracion_Min, Cap_Estado, Cap_Finalizada, Cap_Actualizada FROM aud_capacitaciones ORDER BY Cap_Inicio ASC`;
     const visible = proyecto ? rows.filter((r) => r.Cap_Proyecto === proyecto) : rows;
@@ -35,32 +35,25 @@ export async function GET(req: NextRequest) {
       `STATUS:${r.Cap_Estado === "Finalizada" ? "CONFIRMED" : "TENTATIVE"}`, "END:VEVENT",
     ]), "END:VCALENDAR"];
     return new NextResponse(lines.join("\r\n") + "\r\n", { headers: { "Content-Type": "text/calendar; charset=utf-8", "Content-Disposition": "attachment; filename=capacitaciones.ics", "Cache-Control": "no-store" } });
-  } catch (e) { console.error("capacitaciones GET", e); return bad("No se pudieron consultar las capacitaciones. Verifica que la tabla esté instalada.", 500); }
+  } catch (e) {
+    console.error("capacitaciones GET", e);
+    return bad(consultarMiembros
+      ? "No se pudo cargar el equipo de gestión."
+      : "No se pudieron consultar las capacitaciones. Verifica que la tabla esté instalada.", 500);
+  }
 }
 
 export async function POST(req: NextRequest) {
   const session = await getSessionFromRequest(req);
   if (!session || !hasRolePermission(session, "capacitaciones.ver")) return bad("Tu rol no tiene acceso a capacitaciones.", 403);
   try {
-    const body = await req.json();
-    if (!validText(body.titulo, 255) || !validText(body.empresa, 180) || !validText(body.cliente, 180)) return bad("Completa título, empresa y cliente.");
-    const proyecto = String(body.proyecto || "");
-    // Sin permiso de gestionar, la capacitacion queda a nombre de quien la programa.
-    const autoAsignar = !hasRolePermission(session, "capacitaciones.gestionar");
-    const responsable = autoAsignar ? session.perCod : Number(body.responsablePerCod);
-    if (autoAsignar && !responsable) return bad("Tu cuenta necesita una ficha de personal para crear capacitaciones.");
-    if (!CAPACITACION_PROYECTOS.some((p) => p.id === proyecto)) return bad("Proyecto inválido.");
-    if (!Number.isSafeInteger(responsable) || responsable < 1) return bad("Selecciona quién hará la capacitación.");
-    const miembro = autoAsignar
-      ? { Nombre: session.name }
-      : (await listAsignables(proyecto)).find((m) => m.Per_Cod === responsable);
-    if (!miembro) return bad("El responsable no pertenece al proyecto.");
-    const inicio = new Date(body.inicio);
-    const duracion = Number(body.duracionMin);
-    if (!Number.isFinite(inicio.getTime()) || !Number.isSafeInteger(duracion) || duracion < 1 || duracion > 10080) return bad("Fecha o duración inválida.");
-    await db().$executeRaw`INSERT INTO aud_capacitaciones (Cap_Titulo, Cap_Empresa, Cap_Cliente, Cap_Proyecto, Cap_Responsable_Per_Cod, Cap_Responsable_Nombre, Cap_Inicio, Cap_Duracion_Min, Cap_Creador, Cap_Creada, Cap_Actualizada) VALUES (${body.titulo.trim()}, ${body.empresa.trim()}, ${body.cliente.trim()}, ${proyecto}, ${responsable}, ${miembro.Nombre}, ${inicio}, ${duracion}, ${session.usuCod}, NOW(), NOW())`;
+    await crearCapacitacion(await req.json(), session, hasRolePermission(session, "capacitaciones.gestionar"));
     return NextResponse.json({ success: true }, { status: 201 });
-  } catch (e) { console.error("capacitaciones POST", e); return bad("No se pudo crear la capacitación.", 500); }
+  } catch (e) {
+    if (e instanceof CapacitacionInvalidaError) return bad(e.message);
+    console.error("capacitaciones POST", e);
+    return bad("No se pudo crear la capacitación.", 500);
+  }
 }
 
 export async function PATCH(req: NextRequest) {

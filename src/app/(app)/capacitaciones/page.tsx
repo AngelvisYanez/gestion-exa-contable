@@ -22,8 +22,8 @@ export default function CapacitacionesPage() {
   const isManager = hasRolePermission(user, "capacitaciones.gestionar");
   const projectOptions = CAPACITACION_PROYECTOS;
   const [items, setItems] = useState<Training[]>([]);
-  const [members, setMembers] = useState<Member[]>([]);
-  const [project, setProject] = useState("");
+  const [memberResult, setMemberResult] = useState<{ members: Member[]; error?: string } | null>(null);
+  const [project, setProject] = useState<string>(CAPACITACION_PROYECTOS[0].id);
   const [responsablePerCod, setResponsablePerCod] = useState("");
   const [month, setMonth] = useState(() => new Date(new Date().getFullYear(), new Date().getMonth(), 1));
   const [selected, setSelected] = useState(() => dateKey(new Date()));
@@ -31,15 +31,20 @@ export default function CapacitacionesPage() {
   const [showForm, setShowForm] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  useEffect(() => { if (!project) setProject(CAPACITACION_PROYECTOS[0].id); }, [project]);
   useEffect(() => {
     if (!project || !isManager || !showForm) return;
     let active = true;
-    setMembers([]); setResponsablePerCod("");
     fetch(`/api/capacitaciones?view=miembros&proyecto=${encodeURIComponent(project)}`)
-      .then(async (r) => { const j = await r.json(); if (!r.ok) throw new Error(j.message); return j; })
-      .then((j) => { if (active) setMembers(j.miembros || []); })
-      .catch((e) => { if (active) setError(e instanceof Error ? e.message : "No se pudo cargar el equipo."); });
+      .then(async (response) => {
+        const data = await response.json();
+        if (!response.ok || !Array.isArray(data.miembros)) {
+          throw new Error(data.message || "No se pudo cargar el equipo de gestión.");
+        }
+        if (active) setMemberResult({ members: data.miembros });
+      })
+      .catch((e) => {
+        if (active) setMemberResult({ members: [], error: e instanceof Error ? e.message : "No se pudo cargar el equipo de gestión." });
+      });
     return () => { active = false; };
   }, [project, isManager, showForm]);
   const load = useCallback(async () => {
@@ -64,9 +69,17 @@ export default function CapacitacionesPage() {
   const offset = (first.getDay() + 6) % 7;
   const days = Array.from({ length: Math.ceil((offset + new Date(month.getFullYear(), month.getMonth() + 1, 0).getDate()) / 7) * 7 }, (_, index) => new Date(month.getFullYear(), month.getMonth(), index - offset + 1));
   const selectedItems = byDay.get(selected) || [];
+  const canSelectMember = Boolean(memberResult?.members.length);
+
+  function resetMemberSelection() {
+    setMemberResult(null);
+    setResponsablePerCod("");
+  }
 
   async function save(e: React.FormEvent) {
-    e.preventDefault(); setBusy(true); setError("");
+    e.preventDefault();
+    if (busy || (isManager && (!canSelectMember || !responsablePerCod))) return;
+    setBusy(true); setError("");
     try {
       const response = await fetch("/api/capacitaciones", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...form, proyecto: project, responsablePerCod: Number(responsablePerCod), inicio: new Date(form.inicio).toISOString(), duracionMin: Number(form.duracionMin) }) });
       const data = await response.json();
@@ -91,19 +104,28 @@ export default function CapacitacionesPage() {
   return <div className="space-y-6 p-4 md:p-6">
     <Topbar title="Calendario de capacitaciones" />
     <div className="flex flex-wrap items-center gap-2">
-      <Button disabled={!user} onClick={() => { setForm((v) => ({ ...v, inicio: `${selected}T09:00` })); setShowForm(!showForm); }}><Plus className="mr-2 size-4" />Nueva capacitación</Button>
+      <Button disabled={!user} onClick={() => { setForm((v) => ({ ...v, inicio: `${selected}T09:00` })); resetMemberSelection(); setShowForm(!showForm); }}><Plus className="mr-2 size-4" />Nueva capacitación</Button>
       <Button variant="outline" asChild><a href="/api/capacitaciones?format=ics"><Download className="mr-2 size-4" />Exportar calendario actualizado</a></Button>
     </div>
     {error && <p role="alert" className="rounded-md border border-red-300 bg-red-50 p-3 text-sm text-red-700">{error}</p>}
     {showForm && <form onSubmit={save} className="grid gap-4 rounded-xl border bg-card p-4 md:grid-cols-2">
-      <div className="space-y-1"><Label htmlFor="proyecto">Proyecto</Label><Select id="proyecto" required value={project} onChange={(e) => setProject(e.target.value)}><option value="">Selecciona un proyecto</option>{projectOptions.map((p) => <option key={p.id} value={p.id}>{p.nombre}</option>)}</Select></div>
-      {isManager ? <div className="space-y-1"><Label htmlFor="responsable">Quién hace la capacitación</Label><Select id="responsable" required value={responsablePerCod} onChange={(e) => setResponsablePerCod(e.target.value)}><option value="">Selecciona un miembro</option>{members.map((m) => <option key={m.Per_Cod} value={m.Per_Cod}>{m.Nombre}</option>)}</Select></div> : <div className="space-y-1"><Label>Responsable</Label><p className="text-sm">{user?.name} (se asigna al guardar)</p></div>}
+      <div className="space-y-1"><Label htmlFor="proyecto">Proyecto</Label><Select id="proyecto" required value={project} onChange={(e) => { resetMemberSelection(); setProject(e.target.value); }}><option value="" disabled>Selecciona un proyecto</option>{projectOptions.map((p) => <option key={p.id} value={p.id}>{p.nombre}</option>)}</Select></div>
+      {isManager ? (
+        <div className="space-y-1">
+          <Label htmlFor="responsable">Quién hace la capacitación</Label>
+          <Select id="responsable" required disabled={!canSelectMember} value={responsablePerCod} onChange={(e) => setResponsablePerCod(e.target.value)}>
+            <option value="">{memberResult?.error ? "Equipo no disponible" : !memberResult ? "Cargando equipo…" : canSelectMember ? "Selecciona un miembro" : "Sin miembros disponibles"}</option>
+            {memberResult?.members.map((m) => <option key={m.Per_Cod} value={m.Per_Cod}>{m.Nombre}</option>)}
+          </Select>
+          {memberResult?.error && <p role="alert" className="text-sm text-red-700">{memberResult.error}</p>}
+        </div>
+      ) : <div className="space-y-1"><Label>Responsable</Label><p className="text-sm">{user?.name} (se asigna al guardar)</p></div>}
       <div className="space-y-1"><Label htmlFor="titulo">Capacitación</Label><Input id="titulo" required maxLength={255} value={form.titulo} onChange={(e) => setForm({ ...form, titulo: e.target.value })} /></div>
       <div className="space-y-1"><Label htmlFor="empresa">Empresa</Label><Input id="empresa" required maxLength={180} value={form.empresa} onChange={(e) => setForm({ ...form, empresa: e.target.value })} /></div>
       <div className="space-y-1"><Label htmlFor="cliente">Cliente</Label><Input id="cliente" required maxLength={180} value={form.cliente} onChange={(e) => setForm({ ...form, cliente: e.target.value })} /></div>
       <div className="space-y-1"><Label htmlFor="inicio">Fecha y hora</Label><Input id="inicio" type="datetime-local" required value={form.inicio} onChange={(e) => setForm({ ...form, inicio: e.target.value })} /></div>
       <div className="space-y-1"><Label htmlFor="duracion">Duración en minutos</Label><Input id="duracion" type="number" min="1" max="10080" required value={form.duracionMin} onChange={(e) => setForm({ ...form, duracionMin: e.target.value })} /></div>
-      <div className="flex items-end"><Button disabled={busy} type="submit">{busy ? "Guardando…" : "Guardar capacitación"}</Button></div>
+      <div className="flex items-end"><Button disabled={busy || (isManager && !canSelectMember)} type="submit">{busy ? "Guardando…" : "Guardar capacitación"}</Button></div>
     </form>}
     <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_19rem]">
       <section className="rounded-xl border bg-card p-3 md:p-5" aria-label="Calendario mensual">
