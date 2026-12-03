@@ -60,7 +60,7 @@ export const ROLE_PERMISSION_CATALOG: RolePermissionInfo[] = [
   { key: "tickets.reabrir", modulo: "Tickets", accion: "Reabrir", descripcion: "Reabrir tickets cerrados." },
   { key: "mis_tareas.ver", modulo: "Mis tareas", accion: "Ver asignadas", descripcion: "Ver el trabajo asignado a la persona." },
   { key: "capacitaciones.ver", modulo: "Capacitaciones", accion: "Ver y programar", descripcion: "Ver el calendario y programar capacitaciones propias." },
-  { key: "capacitaciones.gestionar", modulo: "Capacitaciones", accion: "Gestionar", descripcion: "Elegir responsable, finalizar y eliminar capacitaciones." },
+  { key: "capacitaciones.gestionar", modulo: "Capacitaciones", accion: "Gestionar", descripcion: "Elegir responsable, editar, finalizar y eliminar capacitaciones." },
   { key: "plan_accion.ver", modulo: "Plan de accion", accion: "Ver", descripcion: "Plan de accion e incidencias." },
   { key: "monitoreo.ver", modulo: "Monitoreo", accion: "Ver", descripcion: "Monitoreo, dashboard del equipo y capturas." },
   { key: "configuracion.administrar", modulo: "Configuracion", accion: "Administrar", descripcion: "Usuarios, permisos y ajustes de la gestion." },

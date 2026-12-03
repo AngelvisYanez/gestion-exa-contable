@@ -6,6 +6,7 @@ La versión vigente del código es `AGENT_VERSION` en `exa_agent.py`.
 
 | Versión | Ejecutable local | Qué cambió |
 | --- | --- | --- |
+| 2.15.1-flet | `dist/v2.15.1/ExaMonitor.exe` | Quien tiene el permiso Gestionar capacitaciones puede editar y eliminar capacitaciones desde el detalle del día, con confirmación antes de eliminar. Requiere la API de Gestión con las acciones `editar_capacitacion` y `eliminar_capacitacion`. |
 | 2.15.0-flet | `dist/v2.15.0/ExaMonitor.exe` | Pestañas Mis tareas, Tareas del equipo (encargado y atención), Tickets y Capacitaciones, como en Gestión, con la tarea y el ticket activos fijos arriba. Tareas del equipo se agrupa por responsable, con Sin asignar primero, y tiene vistas Kanban y Lista. Mis tareas se agrupa por plazo y los tickets por origen. Cada pestaña tiene indicadores, búsqueda y filtros. Capacitaciones muestra un calendario mensual con el detalle del día. |
 | 2.14.9-flet | `dist/v2.14.9/ExaMonitor.exe` | Permite programar capacitaciones para Ofsercont o Relavera y elegir un responsable del equipo según los permisos de Gestión. |
 | 2.14.8-flet | `dist/v2.14.8/ExaMonitor.exe` | Corrige el icono de tickets vinculados que cerraba el detalle de tareas con error. Los tickets convertidos en tarea muestran la tarea vinculada y solo se resuelven al llegar la tarea al 100%. |

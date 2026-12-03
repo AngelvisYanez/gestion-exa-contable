@@ -1,6 +1,12 @@
 import { NextRequest } from "next/server";
 import { CAPACITACION_PROYECTOS, nombreProyectoCapacitacion } from "@/lib/capacitaciones-proyectos";
-import { CapacitacionInvalidaError, crearCapacitacion, listResponsablesCapacitacion } from "@/lib/capacitaciones";
+import {
+  actualizarCapacitacion,
+  CapacitacionInvalidaError,
+  crearCapacitacion,
+  eliminarCapacitacion,
+  listResponsablesCapacitacion,
+} from "@/lib/capacitaciones";
 import { assertApiKey, isUploadedFile, jsonRes, pick, readBody } from "@/lib/api";
 import { authenticateByCedula } from "@/lib/auth/exaLogin";
 import { createMonitorSessionToken, getMonitorSession } from "@/lib/auth/session";
@@ -85,6 +91,7 @@ async function monitorWorkspacePermissions(
     editar: hasRolePermission({ role, permissions }, "tareas.editar"),
     asignar: canAssignWork(role) && hasRolePermission({ role, permissions }, "tareas.asignar"),
     puede_crear_capacitacion: hasRolePermission({ role, permissions }, "capacitaciones.ver"),
+    puede_gestionar_capacitacion: hasRolePermission({ role, permissions }, "capacitaciones.gestionar"),
   };
 }
 // Auto-purga NO en hot path: satura MySQL. Ejecutar desde Config → ExaMonitor.
@@ -133,10 +140,10 @@ async function capacitacionesMonitor() {
   const prisma = getPrisma("exa");
   const rows = await prisma.$queryRaw<Array<{
     Cap_Cod: number; Cap_Titulo: string; Cap_Empresa: string; Cap_Cliente: string;
-    Cap_Proyecto: string; Cap_Responsable_Nombre: string; Cap_Inicio: Date;
-    Cap_Duracion_Min: number; Cap_Estado: string;
+    Cap_Proyecto: string; Cap_Responsable_Per_Cod: number; Cap_Responsable_Nombre: string;
+    Cap_Inicio: Date; Cap_Duracion_Min: number; Cap_Estado: string;
   }>>`SELECT Cap_Cod, Cap_Titulo, Cap_Empresa, Cap_Cliente, Cap_Proyecto,
-    Cap_Responsable_Nombre, Cap_Inicio, Cap_Duracion_Min, Cap_Estado
+    Cap_Responsable_Per_Cod, Cap_Responsable_Nombre, Cap_Inicio, Cap_Duracion_Min, Cap_Estado
     FROM aud_capacitaciones ORDER BY Cap_Inicio ASC`;
   return rows.map((row) => ({
     ...row,
@@ -144,12 +151,18 @@ async function capacitacionesMonitor() {
   }));
 }
 
+type AccionCapacitacion = "opciones_capacitacion" | "crear_capacitacion" | "editar_capacitacion" | "eliminar_capacitacion";
+const ACCIONES_CAPACITACION: readonly string[] = [
+  "opciones_capacitacion", "crear_capacitacion", "editar_capacitacion", "eliminar_capacitacion",
+];
+
 async function gestionarCapacitacionMonitor(
   req: NextRequest,
   prisma: ReturnType<typeof getPrisma>,
-  consulta: boolean,
+  accion: AccionCapacitacion,
   campo: (nombre: string) => string,
 ) {
+  const consulta = accion === "opciones_capacitacion";
   if (req.method !== "POST") return jsonRes("error", "Usa POST para programar capacitaciones.", null, 405);
   const sesion = await getMonitorSession(req);
   if (!sesion || sesion.usuCod <= 0 || sesion.perCod <= 0) {
@@ -167,6 +180,25 @@ async function gestionarCapacitacionMonitor(
       return jsonRes("error", "Tu rol no tiene acceso a capacitaciones.", null, 403);
     }
     const puedeDelegar = hasRolePermission(acceso, "capacitaciones.gestionar");
+    if (accion === "editar_capacitacion" || accion === "eliminar_capacitacion") {
+      if (!puedeDelegar) return jsonRes("error", "Tu rol no puede gestionar capacitaciones.", null, 403);
+      const texto = campo("id").trim();
+      const id = Number(texto);
+      if (!/^\d+$/.test(texto) || !Number.isSafeInteger(id) || id < 1) return jsonRes("error", "Identificador inválido.");
+      const existe = accion === "eliminar_capacitacion"
+        ? await eliminarCapacitacion(id)
+        : await actualizarCapacitacion(id, {
+            titulo: campo("titulo"),
+            empresa: campo("empresa"),
+            cliente: campo("cliente"),
+            proyecto: campo("proyecto"),
+            responsablePerCod: campo("responsablePerCod"),
+            inicio: campo("inicio"),
+            duracionMin: campo("duracionMin"),
+          });
+      if (!existe) return jsonRes("error", "Capacitación no encontrada.", null, 404);
+      return jsonRes("ok", accion === "eliminar_capacitacion" ? "Capacitación eliminada." : "Capacitación actualizada.");
+    }
     if (consulta) {
       return jsonRes("ok", "Opciones para programar la capacitación.", {
         proyectos: CAPACITACION_PROYECTOS,
@@ -189,7 +221,13 @@ async function gestionarCapacitacionMonitor(
   } catch (err) {
     if (err instanceof CapacitacionInvalidaError) return jsonRes("error", err.message);
     console.error("[monitoreo] capacitaciones", err);
-    return jsonRes("error", consulta ? "No se pudo cargar el formulario." : "No se pudo programar la capacitación.", null, 500);
+    const mensajes: Record<AccionCapacitacion, string> = {
+      opciones_capacitacion: "No se pudo cargar el formulario.",
+      crear_capacitacion: "No se pudo programar la capacitación.",
+      editar_capacitacion: "No se pudo actualizar la capacitación.",
+      eliminar_capacitacion: "No se pudo eliminar la capacitación.",
+    };
+    return jsonRes("error", mensajes[accion], null, 500);
   }
 }
 
@@ -204,8 +242,8 @@ async function handle(req: NextRequest) {
     const dbDis = tasksDbDis();
     const empCod = tasksEmpCod();
     const prisma = getPrisma(dbDis);
-    if (accion === "opciones_capacitacion" || accion === "crear_capacitacion") {
-      return await gestionarCapacitacionMonitor(req, prisma, accion === "opciones_capacitacion", (nombre) => pick(form, json, req, nombre));
+    if (ACCIONES_CAPACITACION.includes(accion)) {
+      return await gestionarCapacitacionMonitor(req, prisma, accion as AccionCapacitacion, (nombre) => pick(form, json, req, nombre));
     }
     await ensureMonitoreoSchema(prisma);
 
@@ -266,7 +304,7 @@ async function handle(req: NextRequest) {
       // Equipo completo para elegir "quién ayudó" en un avance (el desarrollador
       // también puede registrar apoyo, aunque no pueda asignar trabajo).
       const equipo = await asignablesMonitor();
-      const { puede_crear_capacitacion, ...permisos_tarea } = await monitorWorkspacePermissions(prismaUser, row.Per_Cod, rol);
+      const { puede_crear_capacitacion, puede_gestionar_capacitacion, ...permisos_tarea } = await monitorWorkspacePermissions(prismaUser, row.Per_Cod, rol);
 
       return jsonRes("ok", "Desarrollador autenticado con exito.", {
         sesion_monitor: await createMonitorSessionToken(user),
@@ -285,6 +323,7 @@ async function handle(req: NextRequest) {
         equipo,
         capacitaciones: await capacitacionesMonitor(),
         puede_crear_capacitacion,
+        puede_gestionar_capacitacion,
         permisos_tarea,
         notificaciones,
       });
@@ -316,7 +355,7 @@ async function handle(req: NextRequest) {
       const notificaciones = mapNotificaciones(perCod, usuCod || undefined);
       const asignables = canAssignWork(rol) ? await asignablesMonitor() : [];
       const equipo = await asignablesMonitor();
-      const { puede_crear_capacitacion, ...permisos_tarea } = await monitorWorkspacePermissions(prisma, perCod, rol);
+      const { puede_crear_capacitacion, puede_gestionar_capacitacion, ...permisos_tarea } = await monitorWorkspacePermissions(prisma, perCod, rol);
 
       return jsonRes("ok", "Presencia y estado sincronizados.", {
         Mon_Activo: mapped.Mon_Activo,
@@ -331,6 +370,7 @@ async function handle(req: NextRequest) {
         equipo,
         capacitaciones: await capacitacionesMonitor(),
         puede_crear_capacitacion,
+        puede_gestionar_capacitacion,
         permisos_tarea,
         notificaciones,
       });

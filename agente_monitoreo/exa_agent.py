@@ -37,7 +37,7 @@ from win_shell import (
     start_input_counter,
 )
 
-AGENT_VERSION = "2.15.0-flet"
+AGENT_VERSION = "2.15.1-flet"
 TAREA_PROYECTOS = {
     "": "Sin proyecto",
     "relavera": "Exa Relavera",
@@ -382,6 +382,7 @@ class ExaMonitorApp:
         self.tasks_list: list = []
         self.capacitaciones: list = []
         self.puede_crear_capacitacion = False
+        self.puede_gestionar_capacitacion = False
         self.is_authenticated = False
         self.running = True
         self.admin_mon_active = 0
@@ -996,8 +997,9 @@ class ExaMonitorApp:
         self.origen_filtro_box = ft.Container(content=self.dd_origen, width=205)
         self.cap_proyecto_box = ft.Container(content=self.dd_cap_proyecto, width=225)
         self.cap_responsable_box = ft.Container(content=self.dd_cap_responsable, width=215)
+        self.selector_row = ft.Row([self.sub_box, self.vista_box], wrap=True, spacing=10, run_spacing=8)
         self.filtros_row = ft.Column([
-            ft.Row([self.sub_box, self.vista_box], wrap=True, spacing=10, run_spacing=8),
+            self.selector_row,
             ft.Row(
                 [
                     self.buscar_box, self.estado_filtro_box, self.plazo_filtro_box,
@@ -1527,6 +1529,19 @@ class ExaMonitorApp:
             self._metric_card(sum(1 for c in caps if str(c.get("Cap_Estado") or "") == "Finalizada"), "Finalizadas"),
         ]
 
+    def _acciones_capacitacion(self, item: dict) -> ft.Control:
+        async def editar(e, c=item):
+            await self._abrir_formulario_capacitacion(e, c)
+
+        estilo = ft.ButtonStyle(padding=ft.Padding.symmetric(horizontal=6, vertical=0))
+        return ft.Row([
+            ft.TextButton("Editar", icon=ft.Icons.EDIT_OUTLINED, on_click=editar,
+                          style=ft.ButtonStyle(padding=estilo.padding, color=C["text"])),
+            ft.TextButton("Eliminar", icon=ft.Icons.DELETE_OUTLINE,
+                          on_click=lambda _e, c=item: self._confirmar_eliminar_capacitacion(c),
+                          style=ft.ButtonStyle(padding=estilo.padding, color=C["danger_fg"])),
+        ], spacing=0)
+
     def _vista_capacitaciones(self, caps: list) -> list[ft.Control]:
         por_dia: dict[date, list] = {}
         for c in caps:
@@ -1595,6 +1610,7 @@ class ExaMonitorApp:
                     ft.Text(f"{c.get('Cap_Empresa') or ''} · {c.get('Cap_Cliente') or ''}"
                             f" · {c.get('Cap_Duracion_Min') or 0} min", size=11, color=C["text_muted"]),
                     badge(estado, ebg, efg),
+                    *([self._acciones_capacitacion(c)] if self.puede_gestionar_capacitacion else []),
                 ], spacing=3, tight=True),
                 border=ft.Border.all(1, C["border"]),
                 border_radius=8,
@@ -3658,6 +3674,7 @@ class ExaMonitorApp:
         self.plazo_filtro_box.visible = tab in ("mias", "equipo")
         self.origen_filtro_box.visible = tab == "tickets"
         self.vista_box.visible = tab == "equipo"
+        self.selector_row.visible = tab != "cap"
         self.cap_proyecto_box.visible = tab == "cap"
         self.cap_responsable_box.visible = tab == "cap" and mesa
         self.btn_new_task.visible = bool(self.permisos_tarea.get("crear")) and tab != "cap"
@@ -3762,7 +3779,7 @@ class ExaMonitorApp:
         else:
             self.title_main.value = "Mis tareas"
 
-    async def _abrir_formulario_capacitacion(self, _e):
+    async def _abrir_formulario_capacitacion(self, _e, item: dict | None = None):
         if self.btn_new_training.disabled:
             return
         self.btn_new_training.disabled = True
@@ -3770,26 +3787,36 @@ class ExaMonitorApp:
         try:
             result = await asyncio.to_thread(self._api_post, {"accion": "opciones_capacitacion"})
             if result.get("status") != "ok":
-                self._show_info("Nueva capacitación", result.get("mensaje") or "No se pudo cargar el formulario.")
+                self._show_info("Editar capacitación" if item else "Nueva capacitación",
+                                result.get("mensaje") or "No se pudo cargar el formulario.")
                 return
-            self._mostrar_formulario_capacitacion(result.get("data") or {})
+            self._mostrar_formulario_capacitacion(result.get("data") or {}, item)
         except Exception as err:
             print("formulario de capacitación:", err)
-            self._show_info("Nueva capacitación", "No se pudo cargar el formulario.")
+            self._show_info("Editar capacitación" if item else "Nueva capacitación", "No se pudo cargar el formulario.")
         finally:
             self.btn_new_training.disabled = False
             self.page.update()
 
-    def _mostrar_formulario_capacitacion(self, opciones: dict):
+    def _mostrar_formulario_capacitacion(self, opciones: dict, item: dict | None = None):
         proyectos = opciones.get("proyectos") or []
         puede_delegar = bool(opciones.get("puede_delegar"))
         miembros = opciones.get("miembros") or []
+        editando = item is not None
+        inicio_original = self._cap_inicio(item) if editando else None
+        proyecto_inicial = str(item.get("Cap_Proyecto") or "") if editando else ""
+        if proyecto_inicial not in {str(p["id"]) for p in proyectos}:
+            proyecto_inicial = proyectos[0]["id"] if proyectos else None
+        responsable_inicial = str(item.get("Cap_Responsable_Per_Cod") or "") if editando else ""
+        if responsable_inicial not in {str(m["Per_Cod"]) for m in miembros}:
+            responsable_inicial = None
         proyecto = ft.Dropdown(
-            label="Proyecto", value=proyectos[0]["id"] if proyectos else None,
+            label="Proyecto", value=proyecto_inicial,
             options=[ft.DropdownOption(key=p["id"], text=p["nombre"]) for p in proyectos],
         )
         responsable = ft.Dropdown(
             label="Quién hace la capacitación",
+            value=responsable_inicial,
             hint_text="Selecciona un miembro" if miembros else "Sin miembros disponibles",
             options=[ft.DropdownOption(key=str(m["Per_Cod"]), text=m["Nombre"]) for m in miembros],
             disabled=not miembros,
@@ -3797,15 +3824,21 @@ class ExaMonitorApp:
         responsable_propio = ft.TextField(
             label="Responsable", value=opciones.get("responsable_propio") or "Tú", read_only=True,
         )
-        titulo = ft.TextField(label="Título", max_length=255)
-        empresa = ft.TextField(label="Empresa", max_length=180)
-        cliente = ft.TextField(label="Cliente", max_length=180)
-        fecha = ft.TextField(label="Fecha (AAAA-MM-DD)", value=date.today().isoformat())
-        hora = ft.TextField(label="Hora local (HH:MM)", value="09:00")
-        duracion = ft.TextField(label="Duración en minutos", value="60", keyboard_type=ft.KeyboardType.NUMBER)
+        titulo = ft.TextField(label="Título", max_length=255,
+                              value=str(item.get("Cap_Titulo") or "") if editando else "")
+        empresa = ft.TextField(label="Empresa", max_length=180,
+                               value=str(item.get("Cap_Empresa") or "") if editando else "")
+        cliente = ft.TextField(label="Cliente", max_length=180,
+                               value=str(item.get("Cap_Cliente") or "") if editando else "")
+        fecha = ft.TextField(label="Fecha (AAAA-MM-DD)",
+                             value=(inicio_original.date() if inicio_original else date.today()).isoformat())
+        hora = ft.TextField(label="Hora local (HH:MM)",
+                            value=inicio_original.strftime("%H:%M") if inicio_original else "09:00")
+        duracion = ft.TextField(label="Duración en minutos", keyboard_type=ft.KeyboardType.NUMBER,
+                                value=str(item.get("Cap_Duracion_Min") or 60) if editando else "60")
         error = ft.Text(visible=False, color=C["danger_fg"])
         cancelar = ft.TextButton("Cancelar", on_click=lambda _e: self.page.pop_dialog())
-        puede_guardar = bool(proyectos) and (not puede_delegar or bool(miembros))
+        puede_guardar = bool(proyectos) and (not puede_delegar or bool(miembros)) and (not editando or puede_delegar)
 
         def mostrar_error(mensaje):
             error.value = mensaje
@@ -3830,37 +3863,50 @@ class ExaMonitorApp:
             except ValueError:
                 mostrar_error("Indica una fecha y hora válidas y una duración de 1 a 10080 minutos.")
                 return
+            # Si no se tocó la fecha, se conserva la original (con sus segundos).
+            if inicio_original and inicio.strftime("%Y-%m-%d %H:%M") == inicio_original.strftime("%Y-%m-%d %H:%M"):
+                inicio_iso = inicio_original.astimezone(timezone.utc).isoformat()
+            else:
+                inicio_iso = inicio.astimezone(timezone.utc).isoformat()
 
             guardar.disabled = cancelar.disabled = True
             error.visible = False
             self.page.update()
+            datos = {
+                "accion": "editar_capacitacion" if editando else "crear_capacitacion", **campos,
+                "proyecto": proyecto.value,
+                "responsablePerCod": responsable.value or "",
+                "inicio": inicio_iso,
+                "duracionMin": str(minutos),
+            }
+            if editando:
+                datos["id"] = str(item.get("Cap_Cod") or "")
             try:
-                result = await asyncio.to_thread(self._api_post, {
-                    "accion": "crear_capacitacion", **campos,
-                    "proyecto": proyecto.value,
-                    "responsablePerCod": responsable.value or "",
-                    "inicio": inicio.astimezone(timezone.utc).isoformat(),
-                    "duracionMin": str(minutos),
-                })
+                result = await asyncio.to_thread(self._api_post, datos)
             except Exception as err:
                 print("guardar capacitación:", err)
                 guardar.disabled = cancelar.disabled = False
-                mostrar_error("No se pudo confirmar el guardado. Actualiza la lista y revisa si aparece la capacitación.")
+                mostrar_error("No se pudo confirmar el guardado. Actualiza la lista y revisa la capacitación.")
                 return
             if result.get("status") != "ok":
                 guardar.disabled = cancelar.disabled = False
-                mostrar_error(result.get("mensaje") or "No se pudo programar la capacitación.")
+                mostrar_error(result.get("mensaje") or (
+                    "No se pudo actualizar la capacitación." if editando else "No se pudo programar la capacitación."))
                 return
 
             self.page.pop_dialog()
-            self._show_info("Capacitación programada", campos["titulo"])
+            if editando:
+                self.cap_dia = inicio.date()
+                self.cap_mes = self.cap_dia.replace(day=1)
+            self._show_info("Capacitación actualizada" if editando else "Capacitación programada", campos["titulo"])
             self.page.run_thread(self._manual_refresh)
 
-        guardar = ft.FilledButton("Guardar capacitación", disabled=not puede_guardar, on_click=guardar_capacitacion)
+        guardar = ft.FilledButton("Guardar cambios" if editando else "Guardar capacitación",
+                                  disabled=not puede_guardar, on_click=guardar_capacitacion)
         self.page.show_dialog(ft.AlertDialog(
             modal=True,
             bgcolor=C["card"],
-            title=ft.Text("Nueva capacitación"),
+            title=ft.Text("Editar capacitación" if editando else "Nueva capacitación"),
             content=ft.Column([
                 proyecto, responsable if puede_delegar else responsable_propio,
                 titulo, empresa, cliente,
@@ -3869,6 +3915,53 @@ class ExaMonitorApp:
             ], width=dialog_content_width(self.page.window.width, 480), tight=True,
                 scroll=ft.ScrollMode.AUTO, horizontal_alignment=ft.CrossAxisAlignment.STRETCH),
             actions=[cancelar, guardar],
+        ))
+
+    def _confirmar_eliminar_capacitacion(self, item: dict):
+        nombre = str(item.get("Cap_Titulo") or "Capacitación")
+        error = ft.Text(visible=False, color=C["danger_fg"], size=12)
+        cancelar = ft.TextButton("Cancelar", on_click=lambda _e: self.page.pop_dialog())
+
+        async def eliminar(_e):
+            if eliminar_btn.disabled:
+                return
+            eliminar_btn.disabled = cancelar.disabled = True
+            eliminar_btn.text = "Eliminando…"
+            error.visible = False
+            self.page.update()
+            try:
+                result = await asyncio.to_thread(self._api_post, {
+                    "accion": "eliminar_capacitacion", "id": str(item.get("Cap_Cod") or ""),
+                })
+            except Exception as err:
+                print("eliminar capacitación:", err)
+                result = {"mensaje": "No se pudo confirmar la eliminación. Actualiza la lista y revisa la capacitación."}
+            if result.get("status") != "ok":
+                eliminar_btn.disabled = cancelar.disabled = False
+                eliminar_btn.text = "Eliminar capacitación"
+                error.value = result.get("mensaje") or "No se pudo eliminar la capacitación."
+                error.visible = True
+                self.page.update()
+                return
+            self.page.pop_dialog()
+            self.capacitaciones = [c for c in self.capacitaciones if c.get("Cap_Cod") != item.get("Cap_Cod")]
+            self._refresh_tasks_ui()
+            self._show_info("Capacitación eliminada", nombre)
+            self.page.run_thread(self._manual_refresh)
+
+        eliminar_btn = ft.FilledButton(
+            "Eliminar capacitación", icon=ft.Icons.DELETE_OUTLINE, on_click=eliminar,
+            style=ft.ButtonStyle(bgcolor=C["danger_fg"], color=C["on_primary"]),
+        )
+        self.page.show_dialog(ft.AlertDialog(
+            modal=True,
+            bgcolor=C["card"],
+            title=ft.Text("Eliminar capacitación"),
+            content=ft.Column([
+                ft.Text(f"¿Quieres eliminar definitivamente «{nombre}»? No se puede deshacer.", color=C["text"]),
+                error,
+            ], tight=True, width=dialog_content_width(self.page.window.width, 420)),
+            actions=[cancelar, eliminar_btn],
         ))
 
     def _update_ui_after_login(self):
@@ -3937,6 +4030,7 @@ class ExaMonitorApp:
                 self.tasks_list = tasks
                 self.capacitaciones = payload.get("capacitaciones") or []
                 self.puede_crear_capacitacion = bool(payload.get("puede_crear_capacitacion"))
+                self.puede_gestionar_capacitacion = bool(payload.get("puede_gestionar_capacitacion"))
                 self.asignables = payload.get("asignables") or []
                 self.equipo = payload.get("equipo") or self.asignables or []
                 self.permisos_tarea = payload.get("permisos_tarea") or {}
@@ -4028,6 +4122,7 @@ class ExaMonitorApp:
             self.tasks_list = payload.get("mis_tareas") or payload.get("tareas") or []
             self.capacitaciones = payload.get("capacitaciones") or []
             self.puede_crear_capacitacion = bool(payload.get("puede_crear_capacitacion"))
+            self.puede_gestionar_capacitacion = bool(payload.get("puede_gestionar_capacitacion"))
             if payload.get("Rol") and isinstance(self.dev_data, dict):
                 self.dev_data["Rol"] = payload.get("Rol")
             if payload.get("permisos_tarea") is not None:

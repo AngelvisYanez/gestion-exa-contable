@@ -3,7 +3,7 @@ import { getSessionFromRequest } from "@/lib/auth/session";
 import { hasRolePermission } from "@/lib/auth/role-permissions";
 import { getPrisma } from "@/lib/db";
 import { CAPACITACION_PROYECTOS, nombreProyectoCapacitacion } from "@/lib/capacitaciones-proyectos";
-import { CapacitacionInvalidaError, crearCapacitacion, listResponsablesCapacitacion } from "@/lib/capacitaciones";
+import { actualizarCapacitacion, CapacitacionInvalidaError, crearCapacitacion, eliminarCapacitacion, listResponsablesCapacitacion } from "@/lib/capacitaciones";
 
 export const dynamic = "force-dynamic";
 type Row = { Cap_Cod: number; Cap_Titulo: string; Cap_Empresa: string; Cap_Cliente: string; Cap_Proyecto: string; Cap_Responsable_Per_Cod: number; Cap_Responsable_Nombre: string; Cap_Inicio: Date; Cap_Duracion_Min: number; Cap_Estado: string; Cap_Finalizada: Date | null; Cap_Actualizada: Date };
@@ -56,6 +56,21 @@ export async function POST(req: NextRequest) {
   }
 }
 
+export async function PUT(req: NextRequest) {
+  const session = await getSessionFromRequest(req);
+  if (!session || !hasRolePermission(session, "capacitaciones.gestionar")) return bad("Tu rol no puede gestionar capacitaciones.", 403);
+  try {
+    const datos = await req.json().catch(() => null);
+    if (!datos || !Number.isSafeInteger(datos.id) || datos.id < 1) return bad("Identificador inválido.");
+    if (!(await actualizarCapacitacion(datos.id, datos))) return bad("Capacitación no encontrada.", 404);
+    return NextResponse.json({ success: true });
+  } catch (e) {
+    if (e instanceof CapacitacionInvalidaError) return bad(e.message);
+    console.error("capacitaciones PUT", e);
+    return bad("No se pudo actualizar la capacitación.", 500);
+  }
+}
+
 export async function PATCH(req: NextRequest) {
   const session = await getSessionFromRequest(req);
   if (!session || !hasRolePermission(session, "capacitaciones.gestionar")) return bad("Tu rol no puede gestionar capacitaciones.", 403);
@@ -68,4 +83,19 @@ export async function PATCH(req: NextRequest) {
     if (!count) return bad("La capacitación no existe o ya fue finalizada.", 409);
     return NextResponse.json({ success: true });
   } catch (e) { console.error("capacitaciones PATCH", e); return bad("No se pudo finalizar la capacitación.", 500); }
+}
+
+export async function DELETE(req: NextRequest) {
+  const session = await getSessionFromRequest(req);
+  if (!session || !hasRolePermission(session, "capacitaciones.gestionar")) return bad("Tu rol no puede gestionar capacitaciones.", 403);
+  const param = req.nextUrl.searchParams.get("id");
+  const id = Number(param);
+  if (!param || !/^\d+$/.test(param) || !Number.isSafeInteger(id) || id < 1) return bad("Identificador inválido.");
+  try {
+    if (!(await eliminarCapacitacion(id))) return bad("Capacitación no encontrada.", 404);
+    return NextResponse.json({ success: true });
+  } catch (e) {
+    console.error("capacitaciones DELETE", e);
+    return bad("No se pudo eliminar la capacitación.", 500);
+  }
 }
