@@ -43,12 +43,12 @@ export function ExaMonitorUpdateDialog() {
       <DialogContent className="max-w-md">
         <DialogHeader>
           <DialogTitle>Nueva versión de ExaMonitor {EXAMONITOR_VERSION}</DialogTitle>
-          <DialogDescription>Ya puedes gestionar los proyectos de las tareas desde ExaMonitor.</DialogDescription>
+          <DialogDescription>ExaMonitor ahora se organiza igual que Gestión.</DialogDescription>
         </DialogHeader>
         <ul className="list-disc space-y-2 pl-5 text-sm">
-          <li>Elige Exa Relavera, Exa Ofsercont u Otro al crear una tarea.</li>
-          <li>Consulta el proyecto en una etiqueta del detalle.</li>
-          <li>Cambia o quita el proyecto desde el detalle si tienes permiso para editar la tarea.</li>
+          <li>Pestañas Mis tareas, Tareas del equipo, Tickets y Capacitaciones, con tu tarea y ticket activos siempre arriba.</li>
+          <li>Las tareas del equipo se agrupan por responsable y también se ven en Kanban o en lista.</li>
+          <li>Capacitaciones muestra un calendario del mes; con permiso de gestión puedes editarlas y eliminarlas.</li>
         </ul>
         <DialogFooter>
           <Button type="button" variant="outline" onClick={dismiss}>Ahora no</Button>
