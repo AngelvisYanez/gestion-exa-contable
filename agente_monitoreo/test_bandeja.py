@@ -1,7 +1,10 @@
 # -*- coding: utf-8 -*-
 import unittest
 
-from bandeja import fecha_fin_para_plazo, plazo_tarea, trabajos_activos, visible_trabajos
+from bandeja import (
+    agrupar_por_origen, agrupar_por_plazo, agrupar_por_responsable, avance_medio, columna_kanban,
+    fecha_fin_para_plazo, filtrar_items, items_pestana, plazo_tarea, trabajos_activos, visible_trabajos,
+)
 
 
 ITEMS = [
@@ -92,6 +95,68 @@ class TestBandeja(unittest.TestCase):
         self.assertEqual(fecha_fin_para_plazo("2026-10-20", "Semanal"), "2026-10-26")
         self.assertEqual(fecha_fin_para_plazo("2026-01-31", "Mensual"), "2026-02-28")
         self.assertEqual(fecha_fin_para_plazo("2026-12-15", "Mensual"), "2027-01-15")
+
+
+class TestPestanas(unittest.TestCase):
+    EQUIPO = [
+        {"Tar_Cod": 1, "tipo": "tarea", "por_asignar": True, "Tar_Estado": "Pendiente"},
+        {"Tar_Cod": 2, "tipo": "tarea", "Asignado": "Mora Luis, Torres Ana", "asignada_a_mi": True,
+         "Tar_Estado": "En Proceso", "Ava_Porcentaje": 40},
+        {"Tar_Cod": 3, "tipo": "tarea", "Asignado": "Torres Ana", "Tar_Estado": "Pausada",
+         "Ava_Porcentaje": 80},
+        {"Tar_Cod": 4, "tipo": "ticket", "Db_Origen": "servicios", "Tar_Estado": "Asignado"},
+        {"Tar_Cod": 5, "tipo": "ticket", "por_asignar": True, "Db_Origen": "relavera_quito"},
+        {"Tar_Cod": 6, "tipo": "ticket", "Db_Origen": ""},
+    ]
+
+    def test_equipo_solo_tareas_y_solo_para_mesa(self):
+        self.assertEqual([t["Tar_Cod"] for t in items_pestana(self.EQUIPO, "equipo", es_mesa=True)], [1, 2, 3])
+        self.assertEqual(items_pestana(self.EQUIPO, "equipo", es_mesa=False), [])
+
+    def test_mis_tareas_del_encargado_son_las_suyas(self):
+        out = items_pestana(self.EQUIPO, "mias", "asig", es_mesa=True)
+        self.assertEqual([t["Tar_Cod"] for t in out], [2])
+
+    def test_mis_tareas_del_desarrollador(self):
+        items = ITEMS + [{"Tar_Cod": 5, "tipo": "tarea", "por_asignar": True, "creada_por_mi": True}]
+        self.assertEqual([t["Tar_Cod"] for t in items_pestana(items, "mias", "asig")], [3])
+        self.assertEqual([t["Tar_Cod"] for t in items_pestana(items, "mias", "creadas")], [5])
+
+    def test_tickets_asignados_y_libres(self):
+        self.assertEqual([t["Tar_Cod"] for t in items_pestana(self.EQUIPO, "tickets", "asig")], [4, 6])
+        self.assertEqual([t["Tar_Cod"] for t in items_pestana(self.EQUIPO, "tickets", "libres")], [5])
+
+    def test_agrupa_por_responsable_con_sin_asignar_primero(self):
+        grupos = agrupar_por_responsable(items_pestana(self.EQUIPO, "equipo", es_mesa=True))
+        self.assertEqual([(n, [t["Tar_Cod"] for t in it]) for n, it in grupos],
+                         [("Sin asignar", [1]), ("Mora Luis", [2]), ("Torres Ana", [2, 3])])
+        self.assertEqual(avance_medio(grupos[2][1]), 60)
+
+    def test_agrupa_tickets_por_origen(self):
+        grupos = agrupar_por_origen([t for t in self.EQUIPO if t["tipo"] == "ticket"])
+        self.assertEqual([(o, [t["Tar_Cod"] for t in it]) for o, it in grupos],
+                         [("EXA", [6]), ("Servicios", [4]), ("Relavera", [5])])
+
+    def test_agrupa_por_plazo_en_orden_de_urgencia(self):
+        items = [
+            {"Tar_Cod": 1, "Tar_Fecha_Inicio": "2026-10-20", "Tar_Fecha_Fin": "2026-10-30"},
+            {"Tar_Cod": 2, "Tar_Fecha_Inicio": "2026-10-20", "Tar_Fecha_Fin": "2026-10-20"},
+            {"Tar_Cod": 3},
+        ]
+        self.assertEqual([n for n, _ in agrupar_por_plazo(items)], ["Para hoy", "Este mes", "Sin fecha"])
+
+    def test_filtros_y_busqueda(self):
+        out = filtrar_items(self.EQUIPO, estado="Pausada")
+        self.assertEqual([t["Tar_Cod"] for t in out], [3])
+        out = filtrar_items(self.EQUIPO, texto="mora")
+        self.assertEqual([t["Tar_Cod"] for t in out], [2])
+        out = filtrar_items(self.EQUIPO, origen="Relavera")
+        self.assertEqual([t["Tar_Cod"] for t in out], [5])
+
+    def test_columna_kanban(self):
+        self.assertEqual(columna_kanban({"Tar_Estado": "Pausada"}), "Standby")
+        self.assertEqual(columna_kanban({"Tar_Estado": "En Proceso"}), "En Proceso")
+        self.assertEqual(columna_kanban({"Tar_Estado": "Raro"}), "Pendiente")
 
 
 if __name__ == "__main__":

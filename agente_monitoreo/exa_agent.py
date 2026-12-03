@@ -13,6 +13,7 @@ import tempfile
 import threading
 import time
 import uuid
+from calendar import monthcalendar
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
@@ -20,7 +21,11 @@ import flet as ft
 import requests
 import screen_capture  # noqa: F401  (PyInstaller debe empaquetar la captura)
 
-from bandeja import fecha_fin_para_plazo, plazo_tarea, trabajos_activos, visible_trabajos
+from bandeja import (
+    ESTADOS_KANBAN, ORIGENES_ORDEN, SIN_ASIGNAR, agrupar_por_origen, agrupar_por_plazo,
+    agrupar_por_responsable, avance, avance_medio, columna_kanban, es_ticket, fecha_fin_para_plazo,
+    filtrar_items, items_pestana, plazo_de, plazo_tarea, trabajos_activos,
+)
 from updater import download_executable, write_update_script
 
 from win_shell import (
@@ -32,7 +37,7 @@ from win_shell import (
     start_input_counter,
 )
 
-AGENT_VERSION = "2.14.9-flet"
+AGENT_VERSION = "2.15.0-flet"
 TAREA_PROYECTOS = {
     "": "Sin proyecto",
     "relavera": "Exa Relavera",
@@ -394,8 +399,18 @@ class ExaMonitorApp:
         self._act_active = 0
         self._fg_title = "EXA Monitor"
         self._fg_process = "ExaMonitor.exe"
-        self.tipo_filtro = "todos"
-        self.bandeja_filtro = "asignados"
+        self.tab_actual = ""
+        self._activables: set = set()
+        self.sub_mias = "asig"
+        self.sub_tickets = "asig"
+        self.vista_equipo = "resp"
+        self.grupos_cerrados: set[str] = set()
+        self.busqueda = ""
+        self.origen_filtro = "todos"
+        self.cap_mes = date.today().replace(day=1)
+        self.cap_dia = date.today()
+        self.cap_proyecto = "todos"
+        self.cap_responsable = "todos"
         self.estado_filtro = "todos"
         self.plazo_filtro = "todos"
         self.asignables: list = []
@@ -471,7 +486,6 @@ class ExaMonitorApp:
             "error": self.login_error.value or "",
             "error_visible": bool(self.login_error.visible),
             "authed": self.is_authenticated,
-            "tipo": self.tipo_filtro,
             "estado": self.estado_filtro,
             "active_task": self.dd_active_task.value,
             "active_ticket": self.dd_active_ticket.value,
@@ -489,9 +503,6 @@ class ExaMonitorApp:
         if snap["authed"]:
             self.estado_filtro = snap["estado"]
             self.plazo_filtro = snap["plazo"]
-            if not self._es_mesa() and snap["tipo"] in ("todos", "tarea", "ticket"):
-                self.tipo_filtro = snap["tipo"]
-                self.seg_tipo.selected = [snap["tipo"]]
             self.dd_active_task.value = snap["active_task"]
             self.dd_active_ticket.value = snap["active_ticket"]
             self.selected_tar_cod = int(snap["active_task"] or 0)
@@ -672,19 +683,6 @@ class ExaMonitorApp:
                 color=C["shadow"],
                 offset=ft.Offset(0, 1),
             ),
-        )
-
-    def _metric_chip(self, value: int, label: str, *, accent: bool = False) -> ft.Container:
-        return ft.Container(
-            content=ft.Row([
-                ft.Text(str(value), size=14, weight=ft.FontWeight.BOLD,
-                        color=C["primary"] if accent else C["text"]),
-                ft.Text(label, size=11, color=C["text_muted"]),
-            ], spacing=6, tight=True),
-            bgcolor=C["card"],
-            border=ft.Border.all(1, C["border"]),
-            border_radius=9,
-            padding=ft.Padding.symmetric(horizontal=11, vertical=7),
         )
 
     def _build(self):
@@ -869,7 +867,7 @@ class ExaMonitorApp:
             visible=False,
             on_click=self._show_new_task_dialog,
         )
-        self.kpi_row = ft.Row(spacing=8, run_spacing=8, wrap=True)
+        self.kpi_row = ft.Row(spacing=8)
 
         self.dd_active_task = ft.Dropdown(
             label="Tarea activa",
@@ -879,6 +877,7 @@ class ExaMonitorApp:
             focused_border_color=C["primary"],
             on_select=self._on_active_task_select,
             dense=True,
+            expand=True,
         )
         self.dd_active_ticket = ft.Dropdown(
             label="Ticket activo",
@@ -888,45 +887,67 @@ class ExaMonitorApp:
             focused_border_color=C["primary"],
             on_select=self._on_active_ticket_select,
             dense=True,
+            expand=True,
+        )
+        self.lbl_activa_hint = ft.Text("Trabajando en", size=12, weight=ft.FontWeight.W_700, color=C["text"])
+        self.card_activa = ft.Container(
+            content=ft.Row([
+                ft.Icon(ft.Icons.PLAY_CIRCLE_OUTLINE, size=20, color=C["primary"]),
+                self.lbl_activa_hint,
+                self.dd_active_task,
+                self.dd_active_ticket,
+            ], spacing=10, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+            bgcolor=C["muted_bg"],
+            border_radius=10,
+            padding=ft.Padding.symmetric(horizontal=12, vertical=8),
         )
 
-        self.seg_bandeja = ft.SegmentedButton(
-            selected=["asignados"],
+        self.tabs_row = ft.Row(spacing=2, scroll=ft.ScrollMode.AUTO)
+        self.tabs_bar = ft.Container(
+            content=self.tabs_row,
+            border=ft.Border.only(bottom=ft.BorderSide(1, C["border"])),
+        )
+
+        self.seg_sub = ft.SegmentedButton(
+            selected=["asig"],
             allow_multiple_selection=False,
-            visible=False,
-            segments=[
-                ft.Segment(value="asignar", label=ft.Text("Asignar"), icon=ft.Icon(ft.Icons.PERSON_ADD_ALT)),
-                ft.Segment(value="asignados", label=ft.Text("Asignados"), icon=ft.Icon(ft.Icons.ASSIGNMENT_IND)),
-            ],
-            on_change=self._on_bandeja_change,
+            segments=[ft.Segment(value="asig", label=ft.Text("Asignadas"))],
+            on_change=self._on_sub_change,
             style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=8)),
         )
-
-        # Filter chips via SegmentedButton
-        self.seg_tipo = ft.SegmentedButton(
-            selected=["todos"],
+        self.seg_vista = ft.SegmentedButton(
+            selected=[self.vista_equipo],
             allow_multiple_selection=False,
             segments=[
-                ft.Segment(value="todos", label=ft.Text("Todos"), icon=ft.Icon(ft.Icons.LIST_ALT)),
-                ft.Segment(value="tarea", label=ft.Text("Tareas"), icon=ft.Icon(ft.Icons.TASK_ALT)),
-                ft.Segment(value="ticket", label=ft.Text("Tickets"), icon=ft.Icon(ft.Icons.CONFIRMATION_NUMBER_OUTLINED)),
+                ft.Segment(value="resp", label=ft.Text("Por responsable"), icon=ft.Icon(ft.Icons.GROUPS_OUTLINED)),
+                ft.Segment(value="kanban", label=ft.Text("Kanban"), icon=ft.Icon(ft.Icons.VIEW_KANBAN_OUTLINED)),
+                ft.Segment(value="lista", label=ft.Text("Lista"), icon=ft.Icon(ft.Icons.LIST)),
             ],
-            on_change=self._on_tipo_change,
+            on_change=self._on_vista_change,
             style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=8)),
         )
-
+        self.tf_buscar = ft.TextField(
+            hint_text="Buscar…",
+            value=self.busqueda,
+            prefix_icon=ft.Icons.SEARCH,
+            dense=True,
+            text_size=13,
+            border_color=C["border"],
+            focused_border_color=C["primary"],
+            color=C["text"],
+            on_change=self._on_buscar_change,
+        )
         self.dd_estado = ft.Dropdown(
             label="Estado",
             value="todos",
             options=[ft.DropdownOption(key="todos", text="Todos los estados")],
-            visible=False,
             dense=True,
             border_color=C["border"],
             focused_border_color=C["primary"],
             on_select=self._on_estado_change,
         )
         self.dd_plazo = ft.Dropdown(
-            label="Plazo de tarea",
+            label="Plazo",
             value="todos",
             options=[ft.DropdownOption(key=k, text=v) for k, v in (
                 ("todos", "Todos los plazos"), ("Diaria", "Diaria"),
@@ -938,89 +959,69 @@ class ExaMonitorApp:
             focused_border_color=C["primary"],
             on_select=self._on_plazo_change,
         )
-        self.estado_filtro_box = ft.Container(content=self.dd_estado, width=220, visible=False)
-        self.plazo_filtro_box = ft.Container(content=self.dd_plazo, width=220)
-
-        self.tasks_list_view = ft.ListView(expand=True, spacing=8, padding=0)
-        self.capacitaciones_list_view = ft.ListView(spacing=8, height=240, padding=0)
-
-        self.lbl_activa_hint = ft.Text(
-            "Puedes seleccionar una tarea y un ticket a la vez para telemetría.",
-            size=11,
-            color=C["text_muted"],
-        )
-        self.card_activa = self._card(
-            ft.Text("Trabajo activo", size=13, weight=ft.FontWeight.W_700, color=C["text"]),
-            self.lbl_activa_hint,
-            ft.Row([
-                ft.Container(content=self.dd_active_task, expand=True),
-                ft.Container(content=self.dd_active_ticket, expand=True),
-            ], spacing=12),
-        )
-        self.lbl_lista_titulo = ft.Text("Mis tareas", size=15, weight=ft.FontWeight.BOLD, color=C["text"])
-        self.lbl_lista_hint = ft.Text("Clic para marcar activa", size=11, color=C["text_muted"])
-
-        self.tab_selector = ft.SegmentedButton(
-            selected=["activo"],
-            allow_multiple_selection=False,
-            segments=[
-                ft.Segment(value="activo", label=ft.Text("Trabajo activo")),
-                ft.Segment(value="tareas", label=ft.Text("Tareas del equipo")),
-                ft.Segment(value="capacitaciones", label=ft.Text("Capacitaciones")),
+        self.dd_origen = ft.Dropdown(
+            label="Origen",
+            value="todos",
+            options=[ft.DropdownOption(key="todos", text="Todos los orígenes")] + [
+                ft.DropdownOption(key=o, text=o) for o in ORIGENES_ORDEN
             ],
-            on_change=self._on_workspace_tab_change,
+            dense=True,
+            border_color=C["border"],
+            focused_border_color=C["primary"],
+            on_select=self._on_origen_change,
         )
-        self.tab_activo = ft.Container(content=self.card_activa, visible=True)
+        self.dd_cap_proyecto = ft.Dropdown(
+            label="Proyecto",
+            value="todos",
+            options=[ft.DropdownOption(key="todos", text="Todos los proyectos")],
+            dense=True,
+            border_color=C["border"],
+            focused_border_color=C["primary"],
+            on_select=self._on_cap_proyecto_change,
+        )
+        self.dd_cap_responsable = ft.Dropdown(
+            label="Responsable",
+            value="todos",
+            options=[ft.DropdownOption(key="todos", text="Todo el equipo")],
+            dense=True,
+            border_color=C["border"],
+            focused_border_color=C["primary"],
+            on_select=self._on_cap_responsable_change,
+        )
+        self.sub_box = ft.Container(content=self.seg_sub)
+        self.vista_box = ft.Container(content=self.seg_vista)
+        self.buscar_box = ft.Container(content=self.tf_buscar, width=220)
+        self.estado_filtro_box = ft.Container(content=self.dd_estado, width=215)
+        self.plazo_filtro_box = ft.Container(content=self.dd_plazo, width=195)
+        self.origen_filtro_box = ft.Container(content=self.dd_origen, width=205)
+        self.cap_proyecto_box = ft.Container(content=self.dd_cap_proyecto, width=225)
+        self.cap_responsable_box = ft.Container(content=self.dd_cap_responsable, width=215)
+        self.filtros_row = ft.Column([
+            ft.Row([self.sub_box, self.vista_box], wrap=True, spacing=10, run_spacing=8),
+            ft.Row(
+                [
+                    self.buscar_box, self.estado_filtro_box, self.plazo_filtro_box,
+                    self.origen_filtro_box, self.cap_proyecto_box, self.cap_responsable_box,
+                ],
+                wrap=True, spacing=10, run_spacing=8,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+            ),
+        ], spacing=10, tight=True)
+        self.contenido = ft.Column(spacing=10)
+
         self.btn_new_training = ft.FilledButton(
             "Nueva capacitación", icon=ft.Icons.ADD,
             visible=False, on_click=self._abrir_formulario_capacitacion,
         )
-        self.tab_capacitaciones = ft.Container(
-            content=self._card(
-                ft.Row([
-                    ft.Text("Capacitaciones", size=15, weight=ft.FontWeight.BOLD, color=C["text"]),
-                    self.btn_new_training,
-                ], alignment=ft.MainAxisAlignment.SPACE_BETWEEN, wrap=True),
-                self.capacitaciones_list_view,
-            ), visible=False,
-        )
-        self.tab_tareas = ft.Container(
-            content=ft.Column([
-                self.btn_new_task,
-                self._card(
-                    ft.Row(
-                        [
-                            self.lbl_lista_titulo,
-                            self.lbl_lista_hint,
-                        ],
-                        alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
-                        wrap=True,
-                    ),
-                    ft.Container(
-                        content=ft.Column([
-                            ft.Row([self.seg_bandeja, self.seg_tipo],
-                                   wrap=True, spacing=12, run_spacing=8),
-                            ft.Row([self.estado_filtro_box, self.plazo_filtro_box],
-                                   wrap=True, spacing=12, run_spacing=8),
-                        ], spacing=10, tight=True),
-                        bgcolor=C["muted_bg"],
-                        border_radius=10,
-                        padding=12,
-                    ),
-                    ft.Container(content=self.tasks_list_view, height=340),
-                    padding=14,
-                ),
-            ], spacing=10), visible=False,
-        )
 
         self.workspace = ft.Column(
             [
-                ft.Row([self.btn_refresh], wrap=True, spacing=10),
+                self.card_activa,
+                ft.Row([self.btn_refresh, self.btn_new_task, self.btn_new_training], wrap=True, spacing=10),
+                self.tabs_bar,
                 self.kpi_row,
-                self.tab_selector,
-                self.tab_activo,
-                self.tab_tareas,
-                self.tab_capacitaciones,
+                self.filtros_row,
+                self.contenido,
             ],
             spacing=12,
             visible=False,
@@ -1084,37 +1085,85 @@ class ExaMonitorApp:
         self.page.update()
         self.page.run_thread(self.action_login)
 
-    def _visible_tasks(self) -> list:
-        return visible_trabajos(
-            self.tasks_list,
-            es_mesa=self._es_mesa(),
-            bandeja=self.bandeja_filtro,
-            tipo_filtro=self.tipo_filtro,
-            es_encargado=self._es_encargado(),
-            estado_filtro=self.estado_filtro,
-            plazo_filtro=self.plazo_filtro,
+    # --- pestañas y filtros ---
+    def _tab_items(self, tab: str | None = None, sub: str | None = None) -> list:
+        tab = tab or self.tab_actual
+        if sub is None:
+            sub = self.sub_tickets if tab == "tickets" else self.sub_mias
+        return items_pestana(self.tasks_list, tab, sub, es_mesa=self._es_mesa())
+
+    def _filtered_items(self) -> list:
+        return filtrar_items(
+            self._tab_items(),
+            estado=self.estado_filtro,
+            plazo=self.plazo_filtro if self.tab_actual in ("mias", "equipo") else "todos",
+            texto=self.busqueda,
+            origen=self.origen_filtro if self.tab_actual == "tickets" else "todos",
         )
 
-    def _on_bandeja_change(self, e: ft.ControlEvent):
+    def _tabs_disponibles(self) -> list[tuple[str, str, int]]:
+        tabs = [("mias", "Mis tareas", len(self._tab_items("mias", "asig")))]
+        if self._es_mesa():
+            tabs.append(("equipo", "Tareas del equipo", len(self._tab_items("equipo"))))
+        tabs.append(("tickets", "Tickets", len(self._tab_items("tickets", "asig"))))
+        programadas = sum(1 for c in self.capacitaciones
+                          if str(c.get("Cap_Estado") or "Programada") == "Programada")
+        tabs.append(("cap", "Capacitaciones", programadas))
+        return tabs
+
+    def _render_tabs(self):
+        tabs = self._tabs_disponibles()
+        keys = [k for k, _, _ in tabs]
+        if self.tab_actual not in keys:
+            self.tab_actual = "equipo" if "equipo" in keys else "mias"
+        self.tabs_row.controls = [self._tab_button(k, label, n) for k, label, n in tabs]
+
+    def _tab_button(self, key: str, label: str, count: int) -> ft.Control:
+        activo = key == self.tab_actual
+        return ft.Container(
+            content=ft.Row([
+                ft.Text(label, size=13, weight=ft.FontWeight.W_700 if activo else ft.FontWeight.W_500,
+                        color=C["text"] if activo else C["text_muted"]),
+                ft.Container(
+                    content=ft.Text(str(count), size=11, weight=ft.FontWeight.W_700,
+                                    color=C["primary"] if activo else C["text_muted"]),
+                    bgcolor=C["muted_bg"], border_radius=8,
+                    padding=ft.Padding.symmetric(horizontal=6, vertical=1),
+                ),
+            ], spacing=6, tight=True),
+            padding=ft.Padding.symmetric(horizontal=12, vertical=9),
+            border=ft.Border.only(bottom=ft.BorderSide(2, C["primary"] if activo else ft.Colors.TRANSPARENT)),
+            ink=True,
+            on_click=lambda _e, k=key: self._set_tab(k),
+        )
+
+    def _set_tab(self, tab: str):
+        if tab == self.tab_actual:
+            return
+        self.tab_actual = tab
+        self.estado_filtro = "todos"
+        self._refresh_tasks_ui()
+
+    def _on_sub_change(self, e: ft.ControlEvent):
+        selected = list(e.control.selected or [])
+        if not selected:
+            return
+        if self.tab_actual == "tickets":
+            self.sub_tickets = str(selected[0])
+        else:
+            self.sub_mias = str(selected[0])
+        self.estado_filtro = "todos"
+        self._refresh_tasks_ui()
+
+    def _on_vista_change(self, e: ft.ControlEvent):
         selected = list(e.control.selected or [])
         if selected:
-            self.bandeja_filtro = str(selected[0])
-            self._apply_rol_ui()
+            self.vista_equipo = str(selected[0])
             self._refresh_tasks_ui()
 
-    def _on_workspace_tab_change(self, e: ft.ControlEvent):
-        selected = list(e.control.selected or [])
-        tab = str(selected[0]) if selected else "activo"
-        self.tab_activo.visible = tab == "activo"
-        self.tab_tareas.visible = tab == "tareas"
-        self.tab_capacitaciones.visible = tab == "capacitaciones"
-        self.page.update()
-
-    def _on_tipo_change(self, e: ft.ControlEvent):
-        selected = list(e.control.selected or [])
-        if selected:
-            self.tipo_filtro = str(selected[0])
-            self._refresh_tasks_ui()
+    def _on_buscar_change(self, e: ft.ControlEvent):
+        self.busqueda = str(e.control.value or "")
+        self._refresh_tasks_ui()
 
     def _on_estado_change(self, e: ft.ControlEvent):
         self.estado_filtro = str(e.control.value or "todos")
@@ -1122,6 +1171,25 @@ class ExaMonitorApp:
 
     def _on_plazo_change(self, e: ft.ControlEvent):
         self.plazo_filtro = str(e.control.value or "todos")
+        self._refresh_tasks_ui()
+
+    def _on_origen_change(self, e: ft.ControlEvent):
+        self.origen_filtro = str(e.control.value or "todos")
+        self._refresh_tasks_ui()
+
+    def _on_cap_proyecto_change(self, e: ft.ControlEvent):
+        self.cap_proyecto = str(e.control.value or "todos")
+        self._refresh_tasks_ui()
+
+    def _on_cap_responsable_change(self, e: ft.ControlEvent):
+        self.cap_responsable = str(e.control.value or "todos")
+        self._refresh_tasks_ui()
+
+    def _toggle_grupo(self, clave: str):
+        if clave in self.grupos_cerrados:
+            self.grupos_cerrados.discard(clave)
+        else:
+            self.grupos_cerrados.add(clave)
         self._refresh_tasks_ui()
 
     def _on_active_task_select(self, e: ft.ControlEvent):
@@ -1138,106 +1206,416 @@ class ExaMonitorApp:
             self.selected_tic_db = ""
         self._refresh_tasks_ui()
 
-    def _task_row(self, t: dict) -> ft.Control:
-        is_ticket = t.get("tipo") == "ticket"
+    # --- piezas de las listas ---
+    MAX_FILAS = 120
+
+    def _metric_card(self, value, label: str, *, accent: bool = False) -> ft.Container:
+        return ft.Container(
+            content=ft.Column([
+                ft.Text(label, size=11, color=C["text_muted"]),
+                ft.Text(str(value), size=18, weight=ft.FontWeight.BOLD,
+                        color=C["primary"] if accent else C["text"]),
+            ], spacing=2, tight=True),
+            bgcolor=C["muted_bg"],
+            border_radius=10,
+            padding=ft.Padding.symmetric(horizontal=12, vertical=8),
+            expand=True,
+        )
+
+    @staticmethod
+    def _plazo_badge(plazo: str) -> ft.Container:
+        colores = {
+            "Diaria": (C["info_bg"], C["info_fg"]),
+            "Semanal": (C["muted_bg"], C["text"]),
+            "Mensual": (C["success_bg"], C["success_fg"]),
+            "Standby": (C["warn_bg"], C["warn_fg"]),
+        }
+        bg, fg = colores.get(plazo, (C["muted_bg"], C["text_muted"]))
+        return badge(plazo, bg, fg)
+
+    @staticmethod
+    def _progreso(pct: int, width: int = 100) -> ft.Control:
+        return ft.Container(
+            content=ft.Row([
+                ft.ProgressBar(
+                    value=pct / 100.0,
+                    color=C["success_fg"] if pct >= 100 else C["primary"],
+                    bgcolor=C["border_soft"], bar_height=6, border_radius=4, expand=True,
+                ),
+                ft.Text(f"{pct}%", size=11, weight=ft.FontWeight.BOLD, color=C["text"], width=34,
+                        text_align=ft.TextAlign.RIGHT),
+            ], spacing=6, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+            width=width,
+        )
+
+    @staticmethod
+    def _clave_item(t: dict) -> tuple:
+        if es_ticket(t):
+            return ("ticket", str(t.get("Db_Origen") or ""), int(t.get("Tic_Cod") or t.get("Tar_Cod") or 0))
+        return ("tarea", "", int(t.get("Tar_Cod") or 0))
+
+    def _es_activo(self, t: dict) -> bool:
+        tipo, db, cod = self._clave_item(t)
+        if tipo == "ticket":
+            return self.selected_tic_cod == cod and self.selected_tic_db == db
+        return self.selected_tar_cod == cod
+
+    def _activar_desde_lista(self, t: dict):
+        tipo, db, cod = self._clave_item(t)
+        self._activate_task(cod, tipo, db)
+        self._refresh_tasks_ui()
+
+    def _fila(self, t: dict, *, con_responsable: bool = False) -> ft.Control:
+        ticket = es_ticket(t)
+        cod = int(t.get("Tar_Cod") or t.get("Tic_Cod") or 0)
+        db = str(t.get("Db_Origen") or "")
+        tipo = "ticket" if ticket else "tarea"
         estado = t.get("Tar_Estado") or ""
         ebg, efg = estado_style(estado)
-        plain = t.get("Tar_Titulo_Plain") or t.get("Tar_Titulo") or ""
-        cod = int(t.get("Tar_Cod") or t.get("Tic_Cod") or 0)
-        pct = int(t.get("Ava_Porcentaje") if t.get("Ava_Porcentaje") is not None else 0)
-        fin = t.get("Tar_Fecha_Fin") or ""
-        prio = t.get("Tar_Prioridad") or "Media"
-        pbg, pfg = prioridad_style(prio)
-        tipo = "ticket" if is_ticket else "tarea"
+        titulo = t.get("Tar_Titulo_Plain") or t.get("Tar_Titulo") or t.get("label") or f"#{cod}"
+        meta = [str(t.get("Empresa") or "").strip()]
+        if ticket:
+            meta.append(str(t.get("Llegada") or "").strip())
+            asignado_el = str(t.get("Fecha_Asignacion") or "").strip()[:16].replace("T", " ")
+            if asignado_el:
+                meta.append(f"asignado {asignado_el}")
+            vinculada = int(t.get("Tar_Cod_Vinculado") or 0)
+            if vinculada:
+                meta.append(f"Tarea #{vinculada}")
+        else:
+            fin = str(t.get("Tar_Fecha_Fin") or "")[:10]
+            if fin:
+                meta.append(f"Fin {fin}")
+        if con_responsable:
+            meta.append(str(t.get("Asignado") or "").strip() or SIN_ASIGNAR)
 
-        origen_raw = str(t.get("Db_Origen") or "")
-        origen_txt = origen_etiqueta(origen_raw) if is_ticket else ""
-        top_left = [
-            badge(
-                f"Ticket #{cod}" if is_ticket else f"Tarea #{cod}",
-                C["ticket_bg"] if is_ticket else C["tarea_bg"],
-                C["ticket_fg"] if is_ticket else C["tarea_fg"],
-            ),
-        ]
-        if origen_txt:
-            top_left.append(badge(origen_txt, C["muted_bg"], C["text"]))
-        tar_vinculada = int(t.get("Tar_Cod_Vinculado") or 0) if is_ticket else 0
-        if tar_vinculada:
-            top_left.append(badge(f"Tarea #{tar_vinculada}", C["tarea_bg"], C["tarea_fg"]))
-        if not is_ticket:
-            plazo = plazo_tarea(t.get("Tar_Fecha_Inicio"), fin, estado)
-            plazo_colors = {
-                "Diaria": (C["info_bg"], C["info_fg"]),
-                "Semanal": (C["muted_bg"], C["text"]),
-                "Mensual": (C["success_bg"], C["success_fg"]),
-                "Standby": (C["warn_bg"], C["warn_fg"]),
-            }
-            plazo_bg, plazo_fg = plazo_colors.get(plazo, (C["muted_bg"], C["text_muted"]))
-            top_left.append(badge(plazo, plazo_bg, plazo_fg))
-        top = ft.Row([*top_left, badge(prio, pbg, pfg)], spacing=6, wrap=True, run_spacing=6)
+        activo = self._es_activo(t)
+        accion: ft.Control | None = None
+        if activo:
+            accion = badge("Activo" if ticket else "Activa", C["danger_bg"], C["danger_fg"])
+        elif self._clave_item(t) in self._activables:
+            accion = ft.TextButton("Activar", on_click=lambda _e, item=t: self._activar_desde_lista(item),
+                                   style=ft.ButtonStyle(color=C["primary"], padding=6))
+        elif ticket and t.get("por_asignar") and not self._es_mesa():
+            accion = ft.TextButton("Tomar", on_click=lambda _e, c=cod, d=db: self._open_item(c, "ticket", d),
+                                   style=ft.ButtonStyle(color=C["primary"], padding=6))
 
-        mid: list[ft.Control] = [
-            ft.Text(plain, size=13, weight=ft.FontWeight.BOLD, color=C["text"],
-                    max_lines=2, overflow=ft.TextOverflow.ELLIPSIS),
-            ft.Row(
-                [
-                    badge(estado_etiqueta(estado), ebg, efg),
-                    ft.Text(
-                        " · ".join(
-                            p
-                            for p in [
-                                (t.get("Empresa") or "").strip(),
-                                (t.get("Asignado") or "").strip(),
-                                (t.get("Fecha_Asignacion") or "").strip()[:16].replace("T", " "),
-                                (t.get("Llegada") or "").strip(),
-                                f"Fin {fin}" if (fin and not is_ticket) else "",
-                            ]
-                            if p
-                        ),
-                        size=11,
-                        color=C["text_muted"],
-                    ),
-                ],
-                spacing=8,
-                wrap=True,
-            ),
-        ]
-
-        mid.append(
-            ft.Row(
-                [
-                    ft.ProgressBar(
-                        value=max(0, min(1, pct / 100.0)),
-                        color=C["success_fg"] if pct >= 100 else C["primary"],
-                        bgcolor=C["border_soft"],
-                        bar_height=6,
-                        border_radius=4,
-                        expand=True,
-                    ),
-                    ft.Text(f"{pct}%", size=11, weight=ft.FontWeight.BOLD, color=C["text"], width=36),
-                ],
-                spacing=8,
-                vertical_alignment=ft.CrossAxisAlignment.CENTER,
-            )
-        )
-
-        activo = (self.selected_tic_cod == cod and self.selected_tic_db == origen_raw
-                  if is_ticket else self.selected_tar_cod == cod)
         return ft.Container(
-            content=ft.Column([top, *mid], spacing=7, tight=True),
-            bgcolor=C["sky_hover"] if activo else C["card"],
-            border=ft.Border.all(2, C["primary"]) if activo else ft.Border.all(1, C["border"]),
-            border_radius=12,
-            padding=12,
+            content=ft.Row([
+                ft.Text(f"#{cod}", size=11, color=C["text_muted"], font_family="Consolas", width=48),
+                ft.Column([
+                    ft.Text(titulo, size=13, weight=ft.FontWeight.W_700, color=C["text"],
+                            max_lines=1, overflow=ft.TextOverflow.ELLIPSIS),
+                    ft.Text(" · ".join(p for p in meta if p) or " ", size=11, color=C["text_muted"],
+                            max_lines=1, overflow=ft.TextOverflow.ELLIPSIS),
+                ], spacing=2, tight=True, expand=True),
+                ft.Container(content=badge(estado_etiqueta(estado) or "—", ebg, efg), width=96),
+                ft.Container(content=None if ticket else self._plazo_badge(plazo_de(t)), width=76),
+                self._progreso(avance(t)),
+                ft.Container(content=accion, width=78, alignment=ft.Alignment.CENTER_RIGHT),
+            ], spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+            padding=ft.Padding.symmetric(horizontal=10, vertical=8),
+            bgcolor=C["sky_hover"] if activo else None,
+            border=ft.Border.only(top=ft.BorderSide(1, C["border_soft"])),
             ink=True,
-            on_click=lambda _e, c=cod, tp=tipo, db=str(t.get("Db_Origen") or ""): self._open_item(c, tp, db),
-            shadow=ft.BoxShadow(
-                spread_radius=0,
-                blur_radius=2,
-                color=C["shadow"],
-                offset=ft.Offset(0, 1),
-            ),
+            on_click=lambda _e, c=cod, tp=tipo, d=db: self._open_item(c, tp, d),
         )
+
+    def _cabecera_lista(self, *, tickets: bool = False) -> ft.Control:
+        def h(texto: str, width: int | None = None, expand: bool = False) -> ft.Text:
+            return ft.Text(texto, size=11, weight=ft.FontWeight.W_700, color=C["text_muted"],
+                           width=width, expand=expand)
+
+        return ft.Container(
+            content=ft.Row([
+                h("#", 48), h("Ticket" if tickets else "Tarea", expand=True), h("Estado", 96),
+                h("" if tickets else "Plazo", 76), h("Avance", 100), h("", 78),
+            ], spacing=8),
+            bgcolor=C["muted_bg"],
+            padding=ft.Padding.symmetric(horizontal=10, vertical=6),
+        )
+
+    def _filas(self, items: list, **kw) -> list[ft.Control]:
+        filas = [self._fila(t, **kw) for t in items[:self.MAX_FILAS]]
+        if len(items) > self.MAX_FILAS:
+            filas.append(ft.Container(
+                content=ft.Text(f"Se muestran {self.MAX_FILAS} de {len(items)}. Usa la búsqueda o los filtros.",
+                                size=11, color=C["text_muted"]),
+                padding=10,
+            ))
+        return filas
+
+    def _grupo(self, clave: str, encabezado: ft.Control, items: list, *, tickets: bool = False,
+               con_responsable: bool = False) -> ft.Control:
+        cerrado = clave in self.grupos_cerrados
+        cuerpo = [] if cerrado else [
+            self._cabecera_lista(tickets=tickets),
+            *self._filas(items, con_responsable=con_responsable),
+        ]
+        return ft.Container(
+            content=ft.Column([
+                ft.Container(
+                    content=ft.Row([
+                        ft.Icon(ft.Icons.CHEVRON_RIGHT if cerrado else ft.Icons.EXPAND_MORE,
+                                size=18, color=C["text_muted"]),
+                        encabezado,
+                    ], spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+                    padding=ft.Padding.symmetric(horizontal=12, vertical=9),
+                    ink=True,
+                    on_click=lambda _e, k=clave: self._toggle_grupo(k),
+                ),
+                *cuerpo,
+            ], spacing=0, tight=True),
+            bgcolor=C["card"],
+            border=ft.Border.all(1, C["border"]),
+            border_radius=12,
+            clip_behavior=ft.ClipBehavior.ANTI_ALIAS,
+        )
+
+    @staticmethod
+    def _encabezado_simple(nombre: str, n: int, extra: ft.Control | None = None) -> ft.Control:
+        return ft.Row([
+            ft.Text(nombre, size=13, weight=ft.FontWeight.W_700, color=C["text"]),
+            ft.Text(str(n), size=12, color=C["text_muted"]),
+            *([extra] if extra else []),
+        ], spacing=8, expand=True, vertical_alignment=ft.CrossAxisAlignment.CENTER)
+
+    def _encabezado_responsable(self, nombre: str, items: list) -> ft.Control:
+        sin_asignar = nombre == SIN_ASIGNAR
+        iniciales = "".join(p[0] for p in nombre.split()[:2]).upper() or "?"
+        if sin_asignar:
+            sub = "Abre una tarea para asignarla"
+            iniciales = "?"
+        else:
+            en_proceso = sum(1 for t in items if columna_kanban(t) == "En Proceso")
+            pausa = sum(1 for t in items if columna_kanban(t) == "Standby")
+            sub = f"{en_proceso} en proceso" + (f" · {pausa} en standby" if pausa else "")
+        return ft.Row([
+            ft.Container(
+                content=ft.Text(iniciales, size=11, weight=ft.FontWeight.W_700,
+                                color=C["warn_fg"] if sin_asignar else C["tarea_fg"]),
+                width=30, height=30, border_radius=15, alignment=ft.Alignment.CENTER,
+                bgcolor=C["warn_bg"] if sin_asignar else C["tarea_bg"],
+            ),
+            ft.Column([
+                ft.Row([
+                    ft.Text(nombre, size=13, weight=ft.FontWeight.W_700, color=C["text"]),
+                    ft.Text(f"{len(items)} tarea{'s' if len(items) != 1 else ''}", size=12, color=C["text_muted"]),
+                ], spacing=8),
+                ft.Text(sub, size=11, color=C["text_muted"]),
+            ], spacing=1, tight=True, expand=True),
+            *([] if sin_asignar else [self._progreso(avance_medio(items), width=130)]),
+        ], spacing=10, expand=True, vertical_alignment=ft.CrossAxisAlignment.CENTER)
+
+    def _vacio(self, texto: str) -> ft.Control:
+        return ft.Container(
+            content=ft.Text(texto, color=C["text_muted"], size=12),
+            padding=24,
+            alignment=ft.Alignment.CENTER,
+            bgcolor=C["card"],
+            border=ft.Border.all(1, C["border"]),
+            border_radius=12,
+        )
+
+    def _kanban_card(self, t: dict) -> ft.Control:
+        cod = int(t.get("Tar_Cod") or 0)
+        titulo = t.get("Tar_Titulo_Plain") or t.get("Tar_Titulo") or f"#{cod}"
+        activo = self._es_activo(t)
+        return ft.Container(
+            content=ft.Column([
+                ft.Text(f"#{cod}", size=10, color=C["text_muted"], font_family="Consolas"),
+                ft.Text(titulo, size=12, weight=ft.FontWeight.W_700, color=C["text"],
+                        max_lines=3, overflow=ft.TextOverflow.ELLIPSIS),
+                ft.Text(str(t.get("Asignado") or "").strip() or SIN_ASIGNAR, size=11, color=C["text_muted"],
+                        max_lines=1, overflow=ft.TextOverflow.ELLIPSIS),
+                self._progreso(avance(t), width=None),
+            ], spacing=4, tight=True),
+            bgcolor=C["sky_hover"] if activo else C["card"],
+            border=ft.Border.all(2 if activo else 1, C["primary"] if activo else C["border"]),
+            border_radius=8,
+            padding=8,
+            ink=True,
+            on_click=lambda _e, c=cod: self._open_item(c, "tarea"),
+        )
+
+    def _kanban(self, items: list) -> ft.Control:
+        limite = 40
+        columnas = []
+        for estado in ESTADOS_KANBAN:
+            its = [t for t in items if columna_kanban(t) == estado]
+            cards = [self._kanban_card(t) for t in its[:limite]]
+            if len(its) > limite:
+                cards.append(ft.Text(f"y {len(its) - limite} más", size=11, color=C["text_muted"]))
+            columnas.append(ft.Container(
+                content=ft.Column([
+                    ft.Row([
+                        ft.Text(estado, size=12, weight=ft.FontWeight.W_700, color=C["text"]),
+                        ft.Text(str(len(its)), size=11, color=C["text_muted"]),
+                    ], spacing=6),
+                    *cards,
+                ], spacing=6, tight=True),
+                bgcolor=C["muted_bg"],
+                border_radius=10,
+                padding=8,
+                expand=True,
+            ))
+        return ft.Row(columnas, spacing=8, vertical_alignment=ft.CrossAxisAlignment.START)
+
+    # --- capacitaciones ---
+    MESES = ("enero", "febrero", "marzo", "abril", "mayo", "junio", "julio",
+             "agosto", "septiembre", "octubre", "noviembre", "diciembre")
+
+    @staticmethod
+    def _cap_inicio(item: dict) -> datetime | None:
+        try:
+            return datetime.fromisoformat(str(item.get("Cap_Inicio") or "").replace("Z", "+00:00")).astimezone()
+        except ValueError:
+            return None
+
+    def _caps_filtradas(self) -> list:
+        out = []
+        for c in self.capacitaciones:
+            if self.cap_proyecto != "todos" and str(c.get("Cap_Proyecto") or "") != self.cap_proyecto:
+                continue
+            if self.cap_responsable != "todos" and str(c.get("Cap_Responsable_Nombre") or "") != self.cap_responsable:
+                continue
+            if self._cap_inicio(c):
+                out.append(c)
+        return out
+
+    def _actualizar_filtros_cap(self):
+        proyectos = sorted({(str(c.get("Cap_Proyecto") or ""),
+                             str(c.get("Cap_Proyecto_Nombre") or c.get("Cap_Proyecto") or ""))
+                            for c in self.capacitaciones if c.get("Cap_Proyecto")}, key=lambda p: p[1])
+        self.dd_cap_proyecto.options = [ft.DropdownOption(key="todos", text="Todos los proyectos")] + [
+            ft.DropdownOption(key=k, text=v) for k, v in proyectos]
+        if self.cap_proyecto not in {k for k, _ in proyectos}:
+            self.cap_proyecto = "todos"
+        self.dd_cap_proyecto.value = self.cap_proyecto
+        nombres = sorted({str(c.get("Cap_Responsable_Nombre") or "") for c in self.capacitaciones
+                          if c.get("Cap_Responsable_Nombre")}, key=str.lower)
+        self.dd_cap_responsable.options = [ft.DropdownOption(key="todos", text="Todo el equipo")] + [
+            ft.DropdownOption(key=n, text=n) for n in nombres]
+        if self.cap_responsable not in nombres:
+            self.cap_responsable = "todos"
+        self.dd_cap_responsable.value = self.cap_responsable
+
+    def _mover_mes(self, delta: int):
+        mes = self.cap_mes.month - 1 + delta
+        self.cap_mes = date(self.cap_mes.year + mes // 12, mes % 12 + 1, 1)
+        hoy = date.today()
+        self.cap_dia = hoy if (hoy.year, hoy.month) == (self.cap_mes.year, self.cap_mes.month) else self.cap_mes
+        self._refresh_tasks_ui()
+
+    def _ir_a_hoy(self):
+        self.cap_dia = date.today()
+        self.cap_mes = self.cap_dia.replace(day=1)
+        self._refresh_tasks_ui()
+
+    def _elegir_dia(self, dia: date):
+        self.cap_dia = dia
+        self._refresh_tasks_ui()
+
+    def _kpis_capacitaciones(self, caps: list) -> list[ft.Control]:
+        hoy = date.today()
+        fin_semana = hoy + timedelta(days=6)
+        prog = [c for c in caps if str(c.get("Cap_Estado") or "Programada") == "Programada"]
+        return [
+            self._metric_card(sum(1 for c in caps if self._cap_inicio(c).date() == hoy), "Hoy", accent=True),
+            self._metric_card(sum(1 for c in prog if hoy <= self._cap_inicio(c).date() <= fin_semana), "Próximos 7 días"),
+            self._metric_card(len(prog), "Programadas"),
+            self._metric_card(sum(1 for c in caps if str(c.get("Cap_Estado") or "") == "Finalizada"), "Finalizadas"),
+        ]
+
+    def _vista_capacitaciones(self, caps: list) -> list[ft.Control]:
+        por_dia: dict[date, list] = {}
+        for c in caps:
+            por_dia.setdefault(self._cap_inicio(c).date(), []).append(c)
+        hoy = date.today()
+
+        def celda(dia: int) -> ft.Control:
+            if not dia:
+                return ft.Container(expand=True, height=54)
+            fecha = date(self.cap_mes.year, self.cap_mes.month, dia)
+            n = len(por_dia.get(fecha, []))
+            elegido = fecha == self.cap_dia
+            return ft.Container(
+                content=ft.Column([
+                    ft.Text(str(dia), size=12, color=C["text"],
+                            weight=ft.FontWeight.BOLD if fecha == hoy else ft.FontWeight.W_400),
+                    *([badge(f"{n} ses.", C["danger_bg"], C["danger_fg"])]
+                      if n else []),
+                ], spacing=3, tight=True),
+                expand=True,
+                height=54,
+                padding=4,
+                border=ft.Border.all(2 if elegido else 1, C["primary"] if elegido else C["border_soft"]),
+                border_radius=6,
+                bgcolor=C["sky_hover"] if elegido else None,
+                ink=True,
+                on_click=lambda _e, f=fecha: self._elegir_dia(f),
+            )
+
+        semanas = monthcalendar(self.cap_mes.year, self.cap_mes.month)
+        calendario = ft.Container(
+            content=ft.Column([
+                ft.Row([
+                    ft.IconButton(icon=ft.Icons.CHEVRON_LEFT, tooltip="Mes anterior", icon_color=C["text"],
+                                  on_click=lambda _e: self._mover_mes(-1)),
+                    ft.Text(f"{self.MESES[self.cap_mes.month - 1].capitalize()} {self.cap_mes.year}",
+                            size=14, weight=ft.FontWeight.BOLD, color=C["text"], expand=True,
+                            text_align=ft.TextAlign.CENTER),
+                    ft.TextButton("Hoy", on_click=lambda _e: self._ir_a_hoy()),
+                    ft.IconButton(icon=ft.Icons.CHEVRON_RIGHT, tooltip="Mes siguiente", icon_color=C["text"],
+                                  on_click=lambda _e: self._mover_mes(1)),
+                ], vertical_alignment=ft.CrossAxisAlignment.CENTER),
+                ft.Row([ft.Text(d, size=11, color=C["text_muted"], expand=True, text_align=ft.TextAlign.CENTER)
+                        for d in ("Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom")], spacing=4),
+                *[ft.Row([celda(d) for d in semana], spacing=4) for semana in semanas],
+            ], spacing=4, tight=True),
+            bgcolor=C["card"],
+            border=ft.Border.all(1, C["border"]),
+            border_radius=12,
+            padding=10,
+            expand=True,
+        )
+
+        del_dia = sorted(por_dia.get(self.cap_dia, []), key=lambda c: self._cap_inicio(c))
+        tarjetas: list[ft.Control] = []
+        for c in del_dia:
+            estado = str(c.get("Cap_Estado") or "Programada")
+            ebg, efg = (C["success_bg"], C["success_fg"]) if estado == "Finalizada" else (C["info_bg"], C["info_fg"])
+            tarjetas.append(ft.Container(
+                content=ft.Column([
+                    ft.Text(f"{self._cap_inicio(c).strftime('%H:%M')} · {c.get('Cap_Titulo') or 'Capacitación'}",
+                            size=12, weight=ft.FontWeight.W_700, color=C["text"]),
+                    ft.Text(f"{c.get('Cap_Proyecto_Nombre') or c.get('Cap_Proyecto') or ''}"
+                            f" · {c.get('Cap_Responsable_Nombre') or 'Sin responsable'}",
+                            size=11, color=C["text_soft"]),
+                    ft.Text(f"{c.get('Cap_Empresa') or ''} · {c.get('Cap_Cliente') or ''}"
+                            f" · {c.get('Cap_Duracion_Min') or 0} min", size=11, color=C["text_muted"]),
+                    badge(estado, ebg, efg),
+                ], spacing=3, tight=True),
+                border=ft.Border.all(1, C["border"]),
+                border_radius=8,
+                padding=8,
+            ))
+        detalle = ft.Container(
+            content=ft.Column([
+                ft.Row([
+                    ft.Icon(ft.Icons.CALENDAR_MONTH, size=16, color=C["text_muted"]),
+                    ft.Text(f"{self.cap_dia.day} de {self.MESES[self.cap_dia.month - 1]}",
+                            size=13, weight=ft.FontWeight.BOLD, color=C["text"]),
+                ], spacing=6),
+                *(tarjetas or [ft.Text("Sin capacitaciones este día.", size=12, color=C["text_muted"])]),
+            ], spacing=8, tight=True),
+            bgcolor=C["card"],
+            border=ft.Border.all(1, C["border"]),
+            border_radius=12,
+            padding=10,
+            width=250,
+        )
+        return [ft.Row([calendario, detalle], spacing=10, vertical_alignment=ft.CrossAxisAlignment.START)]
 
     def _activate_task(self, cod: int, tipo: str = "tarea", db: str = ""):
         if tipo == "ticket":
@@ -1860,13 +2238,10 @@ class ExaMonitorApp:
                         progreso.value = 1
                         estado_upload.value = "Evidencias subidas."
                         self.page.update()
-                    if not self._es_mesa():
-                        self.bandeja_filtro = "creadas"
-                    elif not asignar.value:
-                        self.bandeja_filtro = "asignar"
+                    if self._es_mesa():
+                        self.tab_actual = "equipo"
                     else:
-                        self.bandeja_filtro = "asignados"
-                    self._apply_rol_ui()
+                        self.tab_actual, self.sub_mias = "mias", "creadas"
                     self._refresh_tasks_ui()
                     self.page.pop_dialog()
                     self._show_info("Tarea creada", f"Tarea #{creado['cod']} creada correctamente.")
@@ -3232,20 +3607,10 @@ class ExaMonitorApp:
             self._show_info("Ticket", str(e))
 
     def _refresh_tasks_ui(self):
-        visible = self._visible_tasks()
         activos = trabajos_activos(self.tasks_list, es_mesa=self._es_mesa())
-        if self._es_encargado():
-            estados = sorted({str(t.get("Tar_Estado") or "").strip()
-                              for t in self.tasks_list if t.get("Tar_Estado")})
-            self.dd_estado.options = [ft.DropdownOption(key="todos", text="Todos los estados")] + [
-                ft.DropdownOption(key=estado, text=estado_etiqueta(estado)) for estado in estados
-            ]
-            if self.estado_filtro not in estados:
-                self.estado_filtro = "todos"
-            self.dd_estado.value = self.estado_filtro
-            visible = self._visible_tasks()
-        tareas_activas = [t for t in activos if t.get("tipo") != "ticket"]
-        tickets_activos = [t for t in activos if t.get("tipo") == "ticket"]
+        self._activables = {self._clave_item(t) for t in activos}
+        tareas_activas = [t for t in activos if not es_ticket(t)]
+        tickets_activos = [t for t in activos if es_ticket(t)]
         self.dd_active_task.options = [ft.DropdownOption(key="", text="Ninguna tarea")] + [
             ft.DropdownOption(
                 key=str(t.get("Tar_Cod")),
@@ -3269,44 +3634,110 @@ class ExaMonitorApp:
         self.dd_active_ticket.value = (
             f"{self.selected_tic_db}:{self.selected_tic_cod}" if self.selected_tic_cod else ""
         )
+
+        self._render_tabs()
+        tab = self.tab_actual
+        mesa = self._es_mesa()
+        self.sub_box.visible = tab in ("mias", "tickets")
+        if tab == "mias":
+            self.seg_sub.segments = [
+                ft.Segment(value="asig", label=ft.Text("Asignadas a mí"), icon=ft.Icon(ft.Icons.ASSIGNMENT_IND)),
+                ft.Segment(value="creadas", label=ft.Text("Creadas por mí"), icon=ft.Icon(ft.Icons.EDIT_NOTE)),
+            ]
+            self.seg_sub.selected = [self.sub_mias]
+        elif tab == "tickets":
+            self.seg_sub.segments = [
+                ft.Segment(value="asig", label=ft.Text("Del equipo" if mesa else "Asignados"),
+                           icon=ft.Icon(ft.Icons.ASSIGNMENT_IND)),
+                ft.Segment(value="libres", label=ft.Text("Sin asignar"), icon=ft.Icon(ft.Icons.INBOX_OUTLINED)),
+            ]
+            self.seg_sub.selected = [self.sub_tickets]
+        self.seg_vista.selected = [self.vista_equipo]
+        self.buscar_box.visible = tab != "cap"
+        self.estado_filtro_box.visible = tab != "cap"
+        self.plazo_filtro_box.visible = tab in ("mias", "equipo")
+        self.origen_filtro_box.visible = tab == "tickets"
+        self.vista_box.visible = tab == "equipo"
+        self.cap_proyecto_box.visible = tab == "cap"
+        self.cap_responsable_box.visible = tab == "cap" and mesa
+        self.btn_new_task.visible = bool(self.permisos_tarea.get("crear")) and tab != "cap"
+        self.btn_new_training.visible = self.puede_crear_capacitacion and tab == "cap"
+        self.tf_buscar.hint_text = "Buscar ticket o cliente…" if tab == "tickets" else "Buscar tarea…"
         self.dd_plazo.value = self.plazo_filtro
+        self.dd_origen.value = self.origen_filtro
 
-        n_tar = sum(1 for t in self.tasks_list if t.get("tipo") != "ticket")
-        n_tic = sum(1 for t in self.tasks_list if t.get("tipo") == "ticket")
-        if self._es_mesa():
-            n_libres = sum(1 for t in self.tasks_list if t.get("por_asignar"))
-            n_equipo = sum(1 for t in self.tasks_list if not t.get("por_asignar"))
-            self.kpi_row.controls = [
-                self._metric_chip(n_libres, "por asignar", accent=True),
-                self._metric_chip(n_equipo, "asignados al equipo"),
-            ]
-            if self.tipo_filtro != "todos":
-                vacio = "No hay tareas en este filtro."
-            elif self.bandeja_filtro == "asignar":
-                vacio = "No hay tareas ni tickets por asignar."
-            else:
-                vacio = "No hay tareas ni tickets asignados al equipo."
-        else:
-            propias = [t for t in self.tasks_list if not t.get("por_asignar")]
-            n_libres = sum(1 for t in self.tasks_list
-                           if t.get("por_asignar") and t.get("tipo") == "ticket")
-            n_tar_p = sum(1 for t in propias if t.get("tipo") != "ticket")
-            self.kpi_row.controls = [
-                self._metric_chip(len(propias), "asignaciones"),
-                self._metric_chip(n_tar_p, "tareas"),
-                self._metric_chip(len(propias) - n_tar_p, "tickets"),
-                self._metric_chip(n_libres, "sin asignar", accent=True),
-            ]
-            vacio = ("No hay tickets sin asignar." if self.bandeja_filtro == "libres"
-                     else "No hay tareas en este filtro.")
+        if tab == "cap":
+            self._actualizar_filtros_cap()
+            caps = self._caps_filtradas()
+            self.kpi_row.controls = self._kpis_capacitaciones(caps)
+            self.contenido.controls = self._vista_capacitaciones(caps)
+            self.page.update()
+            return
 
-        self.tasks_list_view.controls = [self._task_row(t) for t in visible] or [
-            ft.Container(
-                content=ft.Text(vacio, color=C["text_muted"], size=12),
-                padding=20,
-                alignment=ft.Alignment.CENTER,
-            )
+        base = self._tab_items()
+        estados = sorted({str(t.get("Tar_Estado") or "").strip() for t in base if t.get("Tar_Estado")})
+        self.dd_estado.options = [ft.DropdownOption(key="todos", text="Todos los estados")] + [
+            ft.DropdownOption(key=e, text=estado_etiqueta(e)) for e in estados
         ]
+        if self.estado_filtro not in estados:
+            self.estado_filtro = "todos"
+        self.dd_estado.value = self.estado_filtro
+        items = self._filtered_items()
+        abiertas = [t for t in items if columna_kanban(t) != "Finalizada"]
+        para_hoy = sum(1 for t in abiertas if not es_ticket(t) and plazo_de(t) == "Diaria")
+        en_proceso = sum(1 for t in items if columna_kanban(t) == "En Proceso")
+
+        if tab == "tickets":
+            libres = len(self._tab_items("tickets", "libres"))
+            self.kpi_row.controls = [
+                self._metric_card(len(items), "Sin asignar" if self.sub_tickets == "libres"
+                                  else ("Del equipo" if mesa else "Asignados")),
+                self._metric_card(en_proceso, "En proceso"),
+                self._metric_card(libres, "Sin asignar en total", accent=True),
+                self._metric_card(sum(1 for t in items if t.get("Tar_Cod_Vinculado")), "Con tarea vinculada"),
+            ]
+            grupos = agrupar_por_origen(items)
+            self.contenido.controls = [
+                self._grupo(f"tickets:{self.sub_tickets}:{origen}", self._encabezado_simple(origen, len(its)),
+                            its, tickets=True, con_responsable=mesa and self.sub_tickets == "asig")
+                for origen, its in grupos
+            ] or [self._vacio("No hay tickets sin asignar." if self.sub_tickets == "libres"
+                              else "No hay tickets en este filtro.")]
+        elif tab == "equipo":
+            self.kpi_row.controls = [
+                self._metric_card(sum(1 for t in items if t.get("por_asignar")), "Sin asignar", accent=True),
+                self._metric_card(en_proceso, "En proceso"),
+                self._metric_card(para_hoy, "Para hoy"),
+                self._metric_card(f"{avance_medio(abiertas)}%", "Avance medio"),
+            ]
+            if not items:
+                self.contenido.controls = [self._vacio("No hay tareas del equipo en este filtro.")]
+            elif self.vista_equipo == "kanban":
+                self.contenido.controls = [self._kanban(items)]
+            elif self.vista_equipo == "lista":
+                self.contenido.controls = [ft.Container(
+                    content=ft.Column([self._cabecera_lista(), *self._filas(items, con_responsable=True)],
+                                      spacing=0, tight=True),
+                    bgcolor=C["card"], border=ft.Border.all(1, C["border"]), border_radius=12,
+                    clip_behavior=ft.ClipBehavior.ANTI_ALIAS,
+                )]
+            else:
+                self.contenido.controls = [
+                    self._grupo(f"equipo:{nombre}", self._encabezado_responsable(nombre, its), its)
+                    for nombre, its in agrupar_por_responsable(items)
+                ]
+        else:
+            self.kpi_row.controls = [
+                self._metric_card(len(items), "Creadas por mí" if self.sub_mias == "creadas" else "Asignadas"),
+                self._metric_card(en_proceso, "En proceso"),
+                self._metric_card(para_hoy, "Para hoy", accent=True),
+                self._metric_card(f"{avance_medio(abiertas)}%", "Avance medio"),
+            ]
+            self.contenido.controls = [
+                self._grupo(f"mias:{self.sub_mias}:{nombre}", self._encabezado_simple(nombre, len(its)), its)
+                for nombre, its in agrupar_por_plazo(items)
+            ] or [self._vacio("No has creado tareas en este filtro." if self.sub_mias == "creadas"
+                              else "No tienes tareas en este filtro.")]
         self.page.update()
 
     def _apply_notificaciones(self, payload: dict):
@@ -3324,63 +3755,12 @@ class ExaMonitorApp:
         return str((self.dev_data or {}).get("Rol") or "") == "manager"
 
     def _apply_rol_ui(self):
-        self.btn_new_task.visible = bool(self.permisos_tarea.get("crear"))
-        self.btn_new_training.visible = self.puede_crear_capacitacion
-        self.dd_estado.visible = self._es_encargado()
-        self.estado_filtro_box.visible = self._es_encargado()
         if self._es_encargado():
             self.title_main.value = "Tareas del equipo"
-            self.lbl_activa_hint.value = "Tarea y ticket asignados personalmente a ti; puedes elegir ambos."
-            self.seg_bandeja.visible = True
-            self.seg_tipo.visible = True
-            self.card_activa.visible = True
-            self.seg_bandeja.segments = [
-                ft.Segment(value="todos", label=ft.Text("Todas"), icon=ft.Icon(ft.Icons.LIST_ALT)),
-                ft.Segment(value="asignar", label=ft.Text("Por asignar"), icon=ft.Icon(ft.Icons.PERSON_ADD_ALT)),
-            ]
-            if self.bandeja_filtro not in ("todos", "asignar"):
-                self.bandeja_filtro = "todos"
-            self.seg_bandeja.selected = [self.bandeja_filtro]
-            self.lbl_lista_titulo.value = "Tareas por asignar" if self.bandeja_filtro == "asignar" else "Tareas del equipo"
-            self.lbl_lista_hint.value = "Clic para abrir"
         elif self._es_mesa():
             self.title_main.value = "Bandeja"
-            self.lbl_activa_hint.value = "Tarea y ticket asignados personalmente a ti; puedes elegir ambos."
-            self.seg_bandeja.visible = True
-            self.seg_tipo.visible = True
-            self.card_activa.visible = True
-            self.seg_bandeja.segments = [
-                ft.Segment(value="asignar", label=ft.Text("Asignar"), icon=ft.Icon(ft.Icons.PERSON_ADD_ALT)),
-                ft.Segment(value="asignados", label=ft.Text("Asignados"), icon=ft.Icon(ft.Icons.ASSIGNMENT_IND)),
-            ]
-            if self.bandeja_filtro == "asignar":
-                self.lbl_lista_titulo.value = "Asignar"
-                self.lbl_lista_hint.value = "Clic para asignar"
-            else:
-                self.lbl_lista_titulo.value = "Asignados"
-                self.lbl_lista_hint.value = "Clic para abrir"
         else:
             self.title_main.value = "Mis tareas"
-            self.lbl_activa_hint.value = "Puedes seleccionar una tarea y un ticket a la vez para telemetría."
-            self.seg_bandeja.segments = [
-                ft.Segment(value="asignados", label=ft.Text("Asignadas"), icon=ft.Icon(ft.Icons.ASSIGNMENT_IND)),
-                ft.Segment(value="libres", label=ft.Text("Sin asignar"), icon=ft.Icon(ft.Icons.PERSON_ADD_ALT)),
-                ft.Segment(value="creadas", label=ft.Text("Creadas por mí"), icon=ft.Icon(ft.Icons.TASK_ALT)),
-            ]
-            if self.bandeja_filtro not in ("asignados", "libres", "creadas"):
-                self.bandeja_filtro = "asignados"
-            self.seg_bandeja.selected = [self.bandeja_filtro]
-            self.lbl_lista_titulo.value = {
-                "creadas": "Creadas por mí", "libres": "Tickets sin asignar",
-            }.get(self.bandeja_filtro, "Mis tareas")
-            self.lbl_lista_hint.value = (
-                "Clic para marcar activa" if self.bandeja_filtro == "asignados"
-                else "Clic para abrir y asignarte")
-            if self.bandeja_filtro == "creadas":
-                self.lbl_lista_hint.value = "Clic para abrir"
-            self.card_activa.visible = True
-            self.seg_bandeja.visible = True
-            self.seg_tipo.visible = True
 
     async def _abrir_formulario_capacitacion(self, _e):
         if self.btn_new_training.disabled:
@@ -3491,41 +3871,6 @@ class ExaMonitorApp:
             actions=[cancelar, guardar],
         ))
 
-    def _refresh_capacitaciones_ui(self):
-        self.capacitaciones_list_view.controls.clear()
-        if not self.capacitaciones:
-            self.capacitaciones_list_view.controls.append(
-                ft.Text("No hay capacitaciones registradas.", color=C["text_muted"])
-            )
-            return
-        for item in self.capacitaciones:
-            inicio = str(item.get("Cap_Inicio") or "")
-            try:
-                fecha = datetime.fromisoformat(inicio.replace("Z", "+00:00"))
-                inicio = fecha.astimezone().strftime("%d/%m/%Y %H:%M")
-            except ValueError:
-                pass
-            detalle = (
-                f"{item.get('Cap_Proyecto_Nombre') or item.get('Cap_Proyecto') or ''}"
-                f" · {item.get('Cap_Responsable_Nombre') or 'Sin responsable'}\n"
-                f"Empresa: {item.get('Cap_Empresa') or ''}"
-                f" · Cliente: {item.get('Cap_Cliente') or ''}\n"
-                f"{inicio} · {item.get('Cap_Duracion_Min') or 0} min"
-                f" · {item.get('Cap_Estado') or 'Programada'}"
-            )
-            self.capacitaciones_list_view.controls.append(
-                ft.Container(
-                    content=ft.Column([
-                        ft.Text(str(item.get("Cap_Titulo") or "Capacitación"),
-                                weight=ft.FontWeight.BOLD, color=C["text"]),
-                        ft.Text(detalle, size=12, color=C["text_muted"]),
-                    ], spacing=4, tight=True),
-                    border=ft.Border.all(1, C["border"]),
-                    border_radius=8,
-                    padding=10,
-                )
-            )
-
     def _update_ui_after_login(self):
         name = (self.dev_data or {}).get("Nombre") or "Desarrollador"
         self.subtitle.value = name
@@ -3540,7 +3885,6 @@ class ExaMonitorApp:
         self.topbar.visible = True
         self.workspace.visible = True
         self._refresh_tasks_ui()
-        self._refresh_capacitaciones_ui()
         self.page.update()
 
     # --- API ---
@@ -3697,7 +4041,6 @@ class ExaMonitorApp:
             try:
                 self._apply_rol_ui()
                 self._refresh_tasks_ui()
-                self._refresh_capacitaciones_ui()
                 if force_ui:
                     self._set_status(f"{len(self.tasks_list)} Asignaciones", ok=True)
                 for n in notes:
