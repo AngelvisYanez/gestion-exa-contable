@@ -25,11 +25,18 @@ function projectRepo(project: Project) {
     : { url: process.env.EXA_OFSERCONT_REPO || "https://gitlab.com/exacontable/exa-ofsercont", startingRef: process.env.EXA_OFSERCONT_CURSOR_REF || "copia_server" };
 }
 function error(message: string, status: number) { return NextResponse.json({ message }, { status }); }
+function isAllowedOrigin(req: NextRequest) {
+  const origin = req.headers.get("origin");
+  if (!origin) return false;
+  if (origin === req.nextUrl.origin) return true;
+  const publicUrl = (process.env.PUBLIC_APP_URL || "").trim().replace(/\/$/, "");
+  return Boolean(publicUrl) && origin === publicUrl;
+}
 
 export async function POST(req: NextRequest) {
   const session = await authorize(req);
   if (!session) return error("Acceso no autorizado", 403);
-  if (req.headers.get("origin") !== req.nextUrl.origin) return error("Origen no permitido", 403);
+  if (!isAllowedOrigin(req)) return error("Origen no permitido", 403);
   if (req.headers.get("content-type")?.split(";")[0] !== "application/json") return error("Formato no permitido", 415);
   if (Number(req.headers.get("content-length") || 0) > 5000) return error("Solicitud demasiado grande", 413);
   const key = process.env.CURSOR_API_KEY?.trim();
