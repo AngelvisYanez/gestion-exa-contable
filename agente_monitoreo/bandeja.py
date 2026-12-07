@@ -102,6 +102,8 @@ def items_pestana(tasks, pestana: str, sub: str = "asig", *, es_mesa: bool = Fal
         tickets = [t for t in items if es_ticket(t)]
         if sub == "libres":
             return [t for t in tickets if t.get("por_asignar")]
+        if sub == "mios":
+            return [t for t in tickets if t.get("asignada_a_mi") and not t.get("por_asignar")]
         return [t for t in tickets if not t.get("por_asignar")]
     tareas = [t for t in items if not es_ticket(t)]
     if sub == "creadas":

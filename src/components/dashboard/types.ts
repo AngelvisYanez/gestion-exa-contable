@@ -93,6 +93,8 @@ export type Dev = {
   Mon_Hora_Fin?: string;
   Mon_En_Horario?: number | null;
   Mon_En_Almuerzo?: number | null;
+  Mon_En_Reunion?: number;
+  Reu_Inicio?: string | null;
   Total_Clicks_Hoy: number;
   Total_Teclas_Hoy: number;
   Total_Lineas_Hoy: number;

@@ -8,6 +8,7 @@ import { roleLabel } from "@/lib/auth/users";
 import { hasRolePermission } from "@/lib/auth/role-permissions";
 import { useAuth } from "@/contexts/AuthContext";
 import { useSidebar } from "@/contexts/SidebarContext";
+import { ReunionButton } from "@/components/layout/ReunionButton";
 import { NotificationBell } from "@/components/notifications/NotificationBell";
 import { ThemeToggle } from "@/components/theme/theme-toggle";
 import { Select } from "@/components/ui/select";
@@ -65,6 +66,7 @@ export default function Topbar({ title, subtitle, showDbSelector = true }: Props
       </div>
 
       <div className="flex shrink-0 items-center gap-1 sm:gap-2">
+        <ReunionButton />
         <a
           href={EXAMONITOR_LATEST_DOWNLOAD}
           className="inline-flex min-h-10 items-center gap-1.5 rounded-lg px-2 text-xs font-semibold text-brand-gray-700 transition-colors hover:bg-brand-gray-100 hover:text-brand-gray-900 sm:px-3"

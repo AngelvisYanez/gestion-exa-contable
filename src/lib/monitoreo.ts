@@ -10,6 +10,7 @@ import { listTicketsAsignados, ticketEstadoToKanban } from "./tickets";
 import { fechaEnZona } from "./timezone";
 import { estaEnAlmuerzo, estaEnHorarioLaboral, syncMonActivoPorHorario } from "./monitoreo-horario";
 import { ensureMonitoreoSchema } from "./monitoreo-global";
+import { estadoReunion, reunionActiva } from "./monitoreo-reuniones";
 
 export type TrabajoMonitorItem = {
   Tar_Cod: number;
@@ -554,13 +555,17 @@ export async function mapDevResponse(
   const cfg = row.config;
   const bandeja = await loadBandejaFlags(prisma, row.Per_Cod);
   const sync = await syncMonActivoPorHorario(prisma, row.Per_Cod, cfg?.Mon_Activo);
+  // La reunión pausa sin tocar Mon_Activo: al terminar vuelve lo que configuró el administrador.
+  const reunion = await reunionActiva(getPrisma(tasksDbDis()), row.Per_Cod);
   return {
     Per_Cod: row.Per_Cod,
     Nombre: `${row.persona?.Prs_Ape || ""} ${row.persona?.Prs_Nom || ""}`.trim(),
     Cedula: row.persona?.Prs_Ced || "",
     Cargo: row.Per_Car || "",
     Emp_Cod: row.Emp_Cod || 0,
-    Mon_Activo: sync.Mon_Activo,
+    Mon_Activo: reunion ? 0 : sync.Mon_Activo,
+    Mon_Activo_Config: sync.Mon_Activo,
+    ...estadoReunion(reunion),
     Mon_Intervalo_Minutos: cfg?.Mon_Intervalo_Minutos ?? 5,
     Mon_Captura_Pantalla: cfg?.Mon_Captura_Pantalla ?? 1,
     ...bandeja,

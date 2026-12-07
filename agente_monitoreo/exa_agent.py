@@ -26,6 +26,7 @@ from bandeja import (
     agrupar_por_responsable, avance, avance_medio, columna_kanban, es_ticket, fecha_fin_para_plazo,
     filtrar_items, items_pestana, plazo_de, plazo_tarea, trabajos_activos,
 )
+from reunion import EstadoReunion
 from updater import download_executable, write_update_script
 
 from win_shell import (
@@ -37,7 +38,7 @@ from win_shell import (
     start_input_counter,
 )
 
-AGENT_VERSION = "2.15.1-flet"
+AGENT_VERSION = "2.15.2-flet"
 TAREA_PROYECTOS = {
     "": "Sin proyecto",
     "relavera": "Exa Relavera",
@@ -386,6 +387,8 @@ class ExaMonitorApp:
         self.is_authenticated = False
         self.running = True
         self.admin_mon_active = 0
+        self.reunion = EstadoReunion()
+        self._reunion_ocupado = False
         self.interval_minutes = max(1, int(self.config.get("default_interval_minutes", 5)))
         self.captura_permitida = 1
         self.forzar_bandeja = 1
@@ -403,7 +406,7 @@ class ExaMonitorApp:
         self.tab_actual = ""
         self._activables: set = set()
         self.sub_mias = "asig"
-        self.sub_tickets = "asig"
+        self.sub_tickets = ""
         self.vista_equipo = "resp"
         self.grupos_cerrados: set[str] = set()
         self.busqueda = ""
@@ -695,6 +698,12 @@ class ExaMonitorApp:
             border_radius=8,
         )
         self.subtitle = ft.Text("Monitoreo · sin sesión", size=11, color=C["text_muted"])
+        self.btn_reunion = ft.Container(
+            border_radius=8,
+            padding=ft.Padding.symmetric(horizontal=10, vertical=5),
+            on_click=self._toggle_reunion,
+            ink=True,
+        )
         self.title_main = ft.Text("EXA Monitor", size=15, weight=ft.FontWeight.BOLD, color=C["text"])
 
         self.topbar = ft.Container(
@@ -724,6 +733,7 @@ class ExaMonitorApp:
                     ),
                     ft.Row(
                         [
+                            self.btn_reunion,
                             self._theme_button(),
                             ft.Text(f"v{AGENT_VERSION}", size=11, color=C["text_muted"]),
                             self.status_chip,
@@ -903,6 +913,27 @@ class ExaMonitorApp:
             padding=ft.Padding.symmetric(horizontal=12, vertical=8),
         )
 
+        self.lbl_reunion = ft.Text("", size=13, weight=ft.FontWeight.W_700, color=C["warn_fg"])
+        self.lbl_reunion_info = ft.Text("", size=11, color=C["warn_fg"])
+        self.btn_terminar_reunion = ft.FilledButton(
+            "Terminar reunión", icon=ft.Icons.STOP_CIRCLE_OUTLINED,
+            on_click=self._toggle_reunion,
+            style=ft.ButtonStyle(bgcolor=C["warn_fg"], color=C["warn_bg"],
+                                 shape=ft.RoundedRectangleBorder(radius=8)),
+        )
+        self.banner_reunion = ft.Container(
+            content=ft.Row([
+                ft.Icon(ft.Icons.GROUPS, size=22, color=C["warn_fg"]),
+                ft.Column([self.lbl_reunion, self.lbl_reunion_info], spacing=1, tight=True, expand=True),
+                self.btn_terminar_reunion,
+            ], spacing=12, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+            bgcolor=C["warn_bg"],
+            border=ft.Border.all(1, C["warn_fg"]),
+            border_radius=10,
+            padding=ft.Padding.symmetric(horizontal=14, vertical=10),
+            visible=False,
+        )
+
         self.tabs_row = ft.Row(spacing=2, scroll=ft.ScrollMode.AUTO)
         self.tabs_bar = ft.Container(
             content=self.tabs_row,
@@ -1018,6 +1049,7 @@ class ExaMonitorApp:
 
         self.workspace = ft.Column(
             [
+                self.banner_reunion,
                 self.card_activa,
                 ft.Row([self.btn_refresh, self.btn_new_task, self.btn_new_training], wrap=True, spacing=10),
                 self.tabs_bar,
@@ -1062,14 +1094,95 @@ class ExaMonitorApp:
         self.page.update()
 
     def _set_status(self, text: str, *, ok: bool = False):
+        pausa = ok and self.reunion.activa
+        if pausa:
+            text = "Monitoreo en pausa"
         self.status_chip.content = ft.Text(
             text[:40],
             size=11,
             weight=ft.FontWeight.W_700,
-            color=C["success_fg"] if ok else C["text_muted"],
+            color=C["warn_fg"] if pausa else C["success_fg"] if ok else C["text_muted"],
         )
-        self.status_chip.bgcolor = C["success_bg"] if ok else C["border_soft"]
+        self.status_chip.bgcolor = C["warn_bg"] if pausa else C["success_bg"] if ok else C["border_soft"]
         self.page.update()
+
+    # --- Reunión: pausa el monitoreo; el servidor guarda el estado y lo cierra a las 3 horas ---
+    def _render_reunion(self):
+        r = self.reunion
+        activa = r.activa
+        self.btn_reunion.bgcolor = C["primary"] if activa else None
+        self.btn_reunion.border = None if activa else ft.Border.all(1, C["border"])
+        self.btn_reunion.tooltip = (
+            "Terminar la reunión y reanudar el monitoreo" if activa
+            else "Iniciar reunión: pausa tu monitoreo (máximo 3 horas)"
+        )
+        color = C["on_primary"] if activa else C["text"]
+        texto = f"En reunión · {r.duracion()}" if activa else "Reunión"
+        if self._reunion_ocupado:
+            texto = "Terminando..." if activa else "Iniciando..."
+        self.btn_reunion.content = ft.Row([
+            ft.Icon(ft.Icons.GROUPS if not activa else ft.Icons.CIRCLE, size=16 if not activa else 9, color=color),
+            ft.Text(texto, size=12, weight=ft.FontWeight.W_700, color=color),
+        ], spacing=6, tight=True, vertical_alignment=ft.CrossAxisAlignment.CENTER)
+        self.btn_reunion.disabled = self._reunion_ocupado
+        self.banner_reunion.visible = activa
+        if activa:
+            self.lbl_reunion.value = f"En reunión desde las {r.hora_local(r.inicio)} · {r.duracion()}"
+            self.lbl_reunion_info.value = (
+                "Tu monitoreo está en pausa: no se registra actividad ni capturas. "
+                f"Se reanuda al terminar o a las {r.hora_local(r.vence)} (3 horas)."
+            )
+        self.btn_terminar_reunion.disabled = self._reunion_ocupado
+        self.card_activa.opacity = 0.45 if activa else 1
+        self.card_activa.disabled = activa
+
+    def _aplicar_reunion(self, payload: dict | None):
+        antes = self.reunion.activa
+        self.reunion = EstadoReunion.desde(payload)
+        if self.reunion.activa:
+            self.admin_mon_active = 0
+        elif antes:
+            # Lo acumulado durante la reunión no se envía al reanudar.
+            self._consume_activity()
+        self._render_reunion()
+
+    def _toggle_reunion(self, _e=None):
+        if self._reunion_ocupado or not self.is_authenticated:
+            return
+        self._reunion_ocupado = True
+        self._render_reunion()
+        self.page.update()
+        self.page.run_thread(self._cambiar_reunion, not self.reunion.activa)
+
+    def _cambiar_reunion(self, iniciar: bool):
+        error = ""
+        try:
+            data = self._api_post({
+                "accion": "iniciar_reunion" if iniciar else "terminar_reunion",
+                "Per_Cod": str(int((self.dev_data or {}).get("Per_Cod") or 0)),
+                "mac_address": self.mac_address,
+                "version_agente": AGENT_VERSION,
+            })
+            if data.get("status") == "ok":
+                self._aplicar_reunion(data.get("data") or {})
+            else:
+                error = data.get("mensaje") or "No se pudo cambiar la reunión."
+        except Exception as e:
+            error = str(e)
+        finally:
+            self._reunion_ocupado = False
+        self._render_reunion()
+        if error:
+            self._show_info("Reunión", error)
+            self._set_status("Error en reunión")
+        else:
+            self._set_status("Conectado", ok=True)
+        if not iniciar and not error:
+            # Recupera Mon_Activo de la configuración para que la telemetría siga.
+            try:
+                self._heartbeat_once(force_ui=False)
+            except Exception as e:
+                print("heartbeat tras reunión:", e)
 
     def _show_info(self, title: str, message: str):
         dlg = ft.AlertDialog(
@@ -1091,8 +1204,15 @@ class ExaMonitorApp:
     def _tab_items(self, tab: str | None = None, sub: str | None = None) -> list:
         tab = tab or self.tab_actual
         if sub is None:
-            sub = self.sub_tickets if tab == "tickets" else self.sub_mias
+            sub = self._ticket_sub() if tab == "tickets" else self.sub_mias
         return items_pestana(self.tasks_list, tab, sub, es_mesa=self._es_mesa())
+
+    def _ticket_sub(self) -> str:
+        """Encargados y atención ven Mis tickets / Del equipo / Sin asignar; el resto Asignados / Sin asignar."""
+        validos = ("mios", "asig", "libres") if self._es_mesa() else ("asig", "libres")
+        if self.sub_tickets not in validos:
+            self.sub_tickets = validos[0]
+        return self.sub_tickets
 
     def _filtered_items(self) -> list:
         return filtrar_items(
@@ -1682,6 +1802,7 @@ class ExaMonitorApp:
         headers = None
         if self.sesion_monitor and data.get("accion") in (
             "crear_tarea", "editar_proyecto_tarea", "opciones_capacitacion", "crear_capacitacion",
+            "editar_capacitacion", "eliminar_capacitacion", "iniciar_reunion", "terminar_reunion",
         ):
             headers = {"X-Exa-Monitor-Session": self.sesion_monitor}
         resp = requests.post(url, data=data, headers=headers, timeout=timeout)
@@ -3662,12 +3783,18 @@ class ExaMonitorApp:
             ]
             self.seg_sub.selected = [self.sub_mias]
         elif tab == "tickets":
-            self.seg_sub.segments = [
-                ft.Segment(value="asig", label=ft.Text("Del equipo" if mesa else "Asignados"),
-                           icon=ft.Icon(ft.Icons.ASSIGNMENT_IND)),
-                ft.Segment(value="libres", label=ft.Text("Sin asignar"), icon=ft.Icon(ft.Icons.INBOX_OUTLINED)),
+            sub = self._ticket_sub()
+            n = {k: len(self._tab_items("tickets", k)) for k in ("mios", "asig", "libres")}
+            self.seg_sub.segments = ([
+                ft.Segment(value="mios", label=ft.Text(f"Mis tickets ({n['mios']})"),
+                           icon=ft.Icon(ft.Icons.PERSON_OUTLINE)),
+            ] if mesa else []) + [
+                ft.Segment(value="asig", label=ft.Text(f"{'Del equipo' if mesa else 'Asignados'} ({n['asig']})"),
+                           icon=ft.Icon(ft.Icons.GROUPS_OUTLINED if mesa else ft.Icons.ASSIGNMENT_IND)),
+                ft.Segment(value="libres", label=ft.Text(f"Sin asignar ({n['libres']})"),
+                           icon=ft.Icon(ft.Icons.INBOX_OUTLINED)),
             ]
-            self.seg_sub.selected = [self.sub_tickets]
+            self.seg_sub.selected = [sub]
         self.seg_vista.selected = [self.vista_equipo]
         self.buscar_box.visible = tab != "cap"
         self.estado_filtro_box.visible = tab != "cap"
@@ -3707,8 +3834,8 @@ class ExaMonitorApp:
         if tab == "tickets":
             libres = len(self._tab_items("tickets", "libres"))
             self.kpi_row.controls = [
-                self._metric_card(len(items), "Sin asignar" if self.sub_tickets == "libres"
-                                  else ("Del equipo" if mesa else "Asignados")),
+                self._metric_card(len(items), {"libres": "Sin asignar", "mios": "Mis tickets"}.get(
+                    self.sub_tickets, "Del equipo" if mesa else "Asignados")),
                 self._metric_card(en_proceso, "En proceso"),
                 self._metric_card(libres, "Sin asignar en total", accent=True),
                 self._metric_card(sum(1 for t in items if t.get("Tar_Cod_Vinculado")), "Con tarea vinculada"),
@@ -3977,6 +4104,7 @@ class ExaMonitorApp:
         self.login_panel.visible = False
         self.topbar.visible = True
         self.workspace.visible = True
+        self._render_reunion()
         self._refresh_tasks_ui()
         self.page.update()
 
@@ -4039,6 +4167,7 @@ class ExaMonitorApp:
                     self.config["db_dis"] = str(dev.get("Db_Dis"))
                     self.save_config()
                 self.admin_mon_active = int(dev.get("Mon_Activo", 0))
+                self.reunion = EstadoReunion.desde(dev)
                 self.interval_minutes = max(1, int(dev.get("Mon_Intervalo_Minutos", 5)))
                 self.captura_permitida = int(dev.get("Mon_Captura_Pantalla", 1))
                 self.forzar_bandeja = int(dev.get("Mon_Forzar_Bandeja", 1))
@@ -4115,6 +4244,7 @@ class ExaMonitorApp:
                 return
             payload = data.get("data", {}) or {}
             self.admin_mon_active = int(payload.get("Mon_Activo", self.admin_mon_active))
+            reunion_antes = self.reunion.activa
             self.interval_minutes = max(1, int(payload.get("Mon_Intervalo_Minutos", self.interval_minutes)))
             self.captura_permitida = int(payload.get("Mon_Captura_Pantalla", self.captura_permitida))
             self.forzar_bandeja = int(payload.get("Mon_Forzar_Bandeja", self.forzar_bandeja))
@@ -4134,6 +4264,9 @@ class ExaMonitorApp:
                 self.equipo = payload.get("equipo") or self.asignables or []
             notes = list(payload.get("notificaciones") or [])
             try:
+                self._aplicar_reunion(payload)
+                if reunion_antes != self.reunion.activa:
+                    self._set_status("Conectado", ok=True)
                 self._apply_rol_ui()
                 self._refresh_tasks_ui()
                 if force_ui:

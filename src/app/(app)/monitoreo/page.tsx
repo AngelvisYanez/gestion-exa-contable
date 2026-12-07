@@ -55,7 +55,13 @@ function horaLocal(raw?: string | null, local?: string | null) {
   });
 }
 
+function minutosReunion(d: Dev) {
+  if (!d.Reu_Inicio) return 0;
+  return Math.max(0, Math.floor((Date.now() - new Date(d.Reu_Inicio).getTime()) / 60_000));
+}
+
 function horarioLabel(d: Dev) {
+  if (d.Mon_En_Reunion) return `En reunión · ${minutosReunion(d)} min · monitoreo en pausa`;
   if (!d.Mon_Horario_Activo) return "Sin horario automatico";
   const rango = `${d.Mon_Hora_Inicio || "08:00"}–${d.Mon_Hora_Fin || "17:00"}`;
   if (d.Mon_En_Almuerzo) return `${rango} · Almuerzo`;
@@ -401,7 +407,14 @@ export default function MonitoreoPage() {
                         {d.Cedula ? `Cédula ${d.Cedula}` : "Sin cédula en ficha"}
                       </div>
                     </div>
-                    <EstadoBadge estado={d.Estado_Conexion} />
+                    <div className="flex shrink-0 flex-col items-end gap-1">
+                      <EstadoBadge estado={d.Estado_Conexion} />
+                      {d.Mon_En_Reunion ? (
+                        <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800 dark:bg-amber-500/15 dark:text-amber-300">
+                          En reunión · {minutosReunion(d)} min
+                        </span>
+                      ) : null}
+                    </div>
                   </div>
                   <div className="truncate text-xs font-medium">{d.Ultima_Ventana || "—"}</div>
                   <div className="truncate text-[11px] text-muted-foreground">{d.Ultimo_Proceso || ""}</div>
@@ -464,7 +477,7 @@ export default function MonitoreoPage() {
                         onCheckedChange={() => void patchDev(d, { Mon_Activo: d.Mon_Activo ? 0 : 1 })}
                       />
                       <span className="text-xs font-semibold text-muted-foreground">
-                        {d.Mon_Activo ? "Activo" : "Pausado"}
+                        {d.Mon_En_Reunion ? "En reunión" : d.Mon_Activo ? "Activo" : "Pausado"}
                       </span>
                     </div>
                   </div>
@@ -572,7 +585,7 @@ export default function MonitoreoPage() {
                           onCheckedChange={() => void patchDev(d, { Mon_Activo: d.Mon_Activo ? 0 : 1 })}
                         />
                         <span className="text-xs font-semibold text-muted-foreground">
-                          {d.Mon_Activo ? "Activo" : "Pausado"}
+                          {d.Mon_En_Reunion ? "En reunión" : d.Mon_Activo ? "Activo" : "Pausado"}
                         </span>
                       </div>
                     </TableCell>

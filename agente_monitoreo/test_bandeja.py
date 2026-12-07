@@ -126,6 +126,14 @@ class TestPestanas(unittest.TestCase):
         self.assertEqual([t["Tar_Cod"] for t in items_pestana(self.EQUIPO, "tickets", "asig")], [4, 6])
         self.assertEqual([t["Tar_Cod"] for t in items_pestana(self.EQUIPO, "tickets", "libres")], [5])
 
+    def test_mis_tickets_del_encargado(self):
+        items = self.EQUIPO + [
+            {"Tar_Cod": 7, "tipo": "ticket", "asignada_a_mi": True, "Asignado": "Torres Ana"},
+            {"Tar_Cod": 8, "tipo": "ticket", "asignada_a_mi": True, "por_asignar": True},
+        ]
+        self.assertEqual([t["Tar_Cod"] for t in items_pestana(items, "tickets", "mios", es_mesa=True)], [7])
+        self.assertEqual([t["Tar_Cod"] for t in items_pestana(items, "tickets", "asig", es_mesa=True)], [4, 6, 7])
+
     def test_agrupa_por_responsable_con_sin_asignar_primero(self):
         grupos = agrupar_por_responsable(items_pestana(self.EQUIPO, "equipo", es_mesa=True))
         self.assertEqual([(n, [t["Tar_Cod"] for t in it]) for n, it in grupos],

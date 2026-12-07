@@ -10,6 +10,7 @@ import {
 import { endOfDayZona, fechaEnZona, fmtFechaHoraZona, hoyFecha, startOfDayZona, toCalendarYmd } from "./timezone";
 import { ensureMonitoreoSchema } from "./monitoreo-global";
 import { conexionesDiarias } from "./monitoreo-conexiones";
+import { reunionesActivas, type ReunionActiva } from "./monitoreo-reuniones";
 import { ticketTareaKey, ticketsDeTarea, ticketsDeTareas, resolverTicketsDeTarea } from "./ticket-tarea";
 import { resumenTickets, type TicketVinculoResumen } from "./tickets";
 import { CATEGORIAS_PLAZO, type CategoriaPlazo } from "./plazo-tarea";
@@ -1682,6 +1683,23 @@ export async function listDevsMonitoreo(
   };
 }
 
+/** Reuniones en curso; si la tabla falla, el panel sigue mostrando el resto. */
+async function reunionesDe(perCods: number[]): Promise<Map<number, ReunionActiva>> {
+  try {
+    return await reunionesActivas(getPrisma(tasksDbDis()), perCods);
+  } catch (e) {
+    console.error("reuniones de monitoreo", e);
+    return new Map();
+  }
+}
+
+function camposReunion(reunion: ReunionActiva | undefined) {
+  return {
+    Mon_En_Reunion: reunion ? 1 : 0,
+    Reu_Inicio: reunion ? reunion.Reu_Inicio.toISOString() : null,
+  };
+}
+
 async function mapDevs(
   personal: Array<{
     Per_Cod: number;
@@ -1705,6 +1723,7 @@ async function mapDevs(
   const result = [];
   const desdeDt = startOfDay(rango.desde);
   const hastaDt = endOfDay(rango.hasta);
+  const reuniones = await reunionesDe(personal.map((p) => p.Per_Cod));
 
   for (const p of personal) {
     const conexiones = await conexionesDiarias(prisma, p.Per_Cod, rango.desde, rango.hasta);
@@ -1802,6 +1821,7 @@ async function mapDevs(
           ? 1
           : 0
         : null,
+      ...camposReunion(reuniones.get(p.Per_Cod)),
       Mon_Mac_Address: p.config?.Mon_Mac_Address || "",
       Ultima_Conexion: ultima,
       Primera_Conexion_Hoy: conexionHoy,
@@ -2171,6 +2191,7 @@ export async function listColaboradores(dbDis: string, filtro = "") {
     orderBy: { Per_Cod: "asc" },
   });
 
+  const reuniones = await reunionesDe(rows.map((p) => p.Per_Cod));
   const out = [];
   for (const p of rows) {
     let horario = mapHorarioRow(null);
@@ -2221,6 +2242,7 @@ export async function listColaboradores(dbDis: string, filtro = "") {
           ? 1
           : 0
         : null,
+      ...camposReunion(reuniones.get(p.Per_Cod)),
     });
   }
   return out;

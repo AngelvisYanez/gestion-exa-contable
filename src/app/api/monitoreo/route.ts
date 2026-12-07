@@ -29,6 +29,7 @@ import {
   upsertPresencia,
 } from "@/lib/monitoreo";
 import { ensureMonitoreoSchema } from "@/lib/monitoreo-global";
+import { estadoReunion, iniciarReunion, reunionActiva, terminarReunion } from "@/lib/monitoreo-reuniones";
 import { esPerCodEnGestion, findPanelActivo } from "@/lib/panel-usuarios";
 import { registrarConexionDiaria } from "@/lib/monitoreo-conexiones";
 import { parseAsignadosTicket, parsePerCodsTarea } from "@/lib/monitoreo-asignacion";
@@ -231,6 +232,28 @@ async function gestionarCapacitacionMonitor(
   }
 }
 
+/** La persona sale de la sesión firmada de ExaMonitor, nunca del Per_Cod que llega en el cuerpo. */
+async function gestionarReunionMonitor(req: NextRequest, prisma: ReturnType<typeof getPrisma>, iniciar: boolean) {
+  if (req.method !== "POST") return jsonRes("error", "Usa POST para la reunión.", null, 405);
+  const sesion = await getMonitorSession(req);
+  if (!sesion || sesion.perCod <= 0) return jsonRes("error", "Vuelve a iniciar sesión en ExaMonitor.", null, 401);
+  try {
+    if (!(await esPerCodEnGestion(prisma, sesion.perCod))) {
+      return jsonRes("error", "Tu usuario no está habilitado en la gestión.", null, 403);
+    }
+    const reuniones = getPrisma(tasksDbDis());
+    if (iniciar) {
+      const reunion = await iniciarReunion(reuniones, sesion.perCod, "examonitor");
+      return jsonRes("ok", "Reunión iniciada. El monitoreo está en pausa.", estadoReunion(reunion));
+    }
+    await terminarReunion(reuniones, sesion.perCod, "examonitor");
+    return jsonRes("ok", "Reunión terminada. El monitoreo se reanuda.", estadoReunion(null));
+  } catch (err) {
+    console.error("[monitoreo] reunion", err);
+    return jsonRes("error", iniciar ? "No se pudo iniciar la reunión." : "No se pudo terminar la reunión.", null, 500);
+  }
+}
+
 async function handle(req: NextRequest) {
   const keyErr = assertApiKey(req);
   if (keyErr) return keyErr;
@@ -242,6 +265,9 @@ async function handle(req: NextRequest) {
     const dbDis = tasksDbDis();
     const empCod = tasksEmpCod();
     const prisma = getPrisma(dbDis);
+    if (accion === "iniciar_reunion" || accion === "terminar_reunion") {
+      return await gestionarReunionMonitor(req, prisma, accion === "iniciar_reunion");
+    }
     if (ACCIONES_CAPACITACION.includes(accion)) {
       return await gestionarCapacitacionMonitor(req, prisma, accion as AccionCapacitacion, (nombre) => pick(form, json, req, nombre));
     }
@@ -359,6 +385,10 @@ async function handle(req: NextRequest) {
 
       return jsonRes("ok", "Presencia y estado sincronizados.", {
         Mon_Activo: mapped.Mon_Activo,
+        Mon_En_Reunion: mapped.Mon_En_Reunion,
+        Reu_Inicio: mapped.Reu_Inicio,
+        Reu_Vence: mapped.Reu_Vence,
+        Reu_Max_Minutos: mapped.Reu_Max_Minutos,
         Mon_Intervalo_Minutos: mapped.Mon_Intervalo_Minutos,
         Mon_Captura_Pantalla: mapped.Mon_Captura_Pantalla,
         Mon_Forzar_Bandeja: mapped.Mon_Forzar_Bandeja,
@@ -498,6 +528,9 @@ async function handle(req: NextRequest) {
       if (perCod <= 0) return jsonRes("error", "Codigo de desarrollador invalido.");
       if (!(await esPerCodEnGestion(prisma, perCod))) {
         return jsonRes("error", "Este usuario no esta habilitado en la gestion; no se monitorea.");
+      }
+      if (await reunionActiva(getPrisma(tasksDbDis()), perCod)) {
+        return jsonRes("ok", "En reunión: no se registra actividad.", { en_reunion: 1, captura_guardada: false });
       }
 
       const tarRaw = pick(form, json, req, "Tar_Cod");
