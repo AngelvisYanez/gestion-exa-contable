@@ -101,13 +101,13 @@ export const MANAGER_CATALOG: WidgetMeta[] = [
   {
     id: "rendimiento-onda",
     title: "Rendimiento del equipo",
-    description: "Onda ApexCharts: avances, completadas y avance %",
+    description: "Serie diaria: avances, completadas y ultimo avance % del dia",
     defaultLayout: { i: "rendimiento-onda", x: 0, y: 10, w: 8, h: 9, minW: 5, minH: 7 },
   },
   {
     id: "rendimiento-radar",
     title: "Radar de equipo",
-    description: "Comparativa relativa ApexCharts del top 5",
+    description: "Top 5: carga, cumplimiento, avance, proceso y pendientes",
     defaultLayout: { i: "rendimiento-radar", x: 8, y: 10, w: 4, h: 9, minW: 3, minH: 7 },
   },
   {

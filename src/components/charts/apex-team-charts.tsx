@@ -78,7 +78,7 @@ function shortName(nombre: string) {
   return `${parts[0]} ${parts[1][0]}.`;
 }
 
-/** Onda (area suave) de actividad y avance del equipo. */
+/** Onda diaria de actividad y avance del equipo (serie discreta, sin interpolar ceros). */
 export function TeamWaveChart({
   serie,
   height = 240,
@@ -89,11 +89,15 @@ export function TeamWaveChart({
   const { theme } = useTheme();
   const dark = theme === "dark";
   const categories = useMemo(() => serie.map((d) => d.label), [serie]);
+  // Dias sin avances: null en % para no dibujar 0% falso ni tender la curva entre picos.
   const series = useMemo(
     () => [
       { name: "Avances", data: serie.map((d) => d.avances) },
       { name: "Completadas", data: serie.map((d) => d.completadas) },
-      { name: "Avance %", data: serie.map((d) => d.avance_promedio) },
+      {
+        name: "Avance %",
+        data: serie.map((d) => (d.avances > 0 ? d.avance_promedio : null)),
+      },
     ],
     [serie]
   );
@@ -111,17 +115,27 @@ export function TeamWaveChart({
       },
       colors: [BRAND.sky, BRAND.emerald, BRAND.red],
       legend: { show: false },
-      stroke: { curve: "smooth", width: [2.5, 2.5, 2], colors: [BRAND.sky, BRAND.emerald, BRAND.red] },
+      // straight: la serie es por dia; smooth inventaba actividad entre ceros.
+      stroke: {
+        curve: "straight",
+        width: [2.5, 2.5, 2],
+        colors: [BRAND.sky, BRAND.emerald, BRAND.red],
+      },
       fill: {
-        type: "gradient",
+        type: ["gradient", "gradient", "solid"],
         gradient: {
           shadeIntensity: 1,
-          opacityFrom: 0.45,
+          opacityFrom: 0.4,
           opacityTo: 0.05,
           stops: [0, 90, 100],
         },
+        opacity: [0.35, 0.35, 0],
       },
-      markers: { size: 0, hover: { size: 4 } },
+      markers: {
+        size: [3, 3, 3],
+        hover: { size: 5 },
+        strokeWidth: 0,
+      },
       xaxis: {
         ...base.xaxis,
         categories,
@@ -157,6 +171,7 @@ export function TeamWaveChart({
         intersect: false,
         y: {
           formatter: (val, opts) => {
+            if (val == null || Number.isNaN(Number(val))) return "—";
             const name = opts?.w?.globals?.seriesNames?.[opts.seriesIndex] || "";
             if (name === "Avance %") return `${val}%`;
             return `${val}`;
@@ -268,7 +283,8 @@ export function TeamRadarChart({
           r.cumplimiento,
           r.avance_promedio,
           r.total ? Math.round((r.proceso / r.total) * 100) : 0,
-          r.total ? Math.round((r.completadas / r.total) * 100) : 0,
+          // Pendientes (antes "Hechas" repetia cumplimiento = completadas/total).
+          r.total ? Math.round((r.pendientes / r.total) * 100) : 0,
         ],
       })),
     [top, maxTotal]
@@ -284,7 +300,7 @@ export function TeamRadarChart({
       fill: { opacity: 0.18 },
       markers: { size: 3, hover: { size: 5 } },
       xaxis: {
-        categories: ["Carga", "Cumplim.", "Avance", "Proceso", "Hechas"],
+        categories: ["Carga", "Cumplim.", "Avance", "Proceso", "Pendientes"],
         labels: {
           style: {
             fontSize: "10px",
@@ -434,14 +450,16 @@ export function PlazoComparativaChart({
   const isPct = metric === "cumplimiento" || metric === "avance_promedio";
   const series = useMemo(
     () =>
-      (["Diaria", "Semanal", "Mensual"] as const).map((plazo) => ({
-        name: plazo,
-        data: top.map((r) => {
-          const c = r.categorias[plazo];
-          const v = c ? c[metric] : 0;
-          return isPct ? Math.round(v) : Math.round(v * 100) / 100;
-        }),
-      })),
+      (["Diaria", "Semanal", "Mensual"] as const)
+        .map((plazo) => ({
+          name: plazo,
+          data: top.map((r) => {
+            const c = r.categorias[plazo];
+            const v = c ? c[metric] : 0;
+            return isPct ? Math.round(v) : Math.round(v * 100) / 100;
+          }),
+        }))
+        .filter((s) => s.data.some((v) => v > 0)),
     [top, metric, isPct]
   );
 
@@ -519,10 +537,12 @@ export function ApoyoRankingChart({
   const categories = useMemo(() => top.map((r) => shortName(r.Nombre)), [top]);
   const series = useMemo(
     () =>
-      (["Diaria", "Semanal", "Mensual", "Sin fechas"] as const).map((plazo) => ({
-        name: plazo,
-        data: top.map((r) => r.categorias[plazo] || 0),
-      })),
+      (["Diaria", "Semanal", "Mensual", "Sin fechas"] as const)
+        .map((plazo) => ({
+          name: plazo,
+          data: top.map((r) => r.categorias[plazo] || 0),
+        }))
+        .filter((s) => s.data.some((v) => v > 0)),
     [top]
   );
 

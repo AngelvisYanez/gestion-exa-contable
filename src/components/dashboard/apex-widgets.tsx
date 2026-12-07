@@ -44,7 +44,7 @@ export function RendimientoOndaWidget({ serie }: { serie: TeamDayPoint[] }) {
         </span>
         <span className="inline-flex items-center gap-1">
           <span className="size-2 rounded-full bg-red-700" />
-          avance %
+          avance % (ultimo del dia)
         </span>
         <span className="text-muted-foreground/80">
           {diasConDatos ? `${diasConDatos} dia(s) con actividad` : "sin actividad en el rango"}
@@ -76,7 +76,7 @@ export function RendimientoRadarWidget({ rows }: { rows: AssigneeMetric[] }) {
   return (
     <div className="flex h-full min-h-0 flex-col overflow-hidden">
       <p className="mb-1 shrink-0 text-[10px] text-muted-foreground">
-        Comparativa relativa (top 5) · % normalizado
+        Comparativa relativa (top 5) · carga, cumplim., avance, proceso, pendientes
       </p>
       <div className="min-h-0 flex-1">
         <TeamRadarChart rows={rows} height={260} />
@@ -110,22 +110,21 @@ export function ComparativaRendimientoWidget({ rows }: { rows: ComparativaDev[] 
   const [metric, setMetric] = useState<ComparativaMetricKey>("cumplimiento");
   const activo = COMPARATIVA_METRICS.find((m) => m.key === metric) || COMPARATIVA_METRICS[0];
 
+  // Cumplimiento ponderado por asignaciones (no promedio simple entre personas).
   const totales = (["Diaria", "Semanal", "Mensual", "Sin fechas"] as const)
     .map((plazo) => {
       let total = 0;
-      let cumplimientoSum = 0;
-      let devs = 0;
+      let completadas = 0;
       for (const r of rows) {
         const c = r.categorias[plazo];
         if (!c || c.total <= 0) continue;
         total += c.total;
-        cumplimientoSum += c.cumplimiento;
-        devs++;
+        completadas += c.completadas;
       }
       return {
         plazo,
         total,
-        cumplimiento: devs ? Math.round(cumplimientoSum / devs) : 0,
+        cumplimiento: total ? Math.round((completadas / total) * 100) : 0,
       };
     })
     .filter((t) => t.total > 0 || t.plazo !== "Sin fechas");
@@ -154,7 +153,7 @@ export function ComparativaRendimientoWidget({ rows }: { rows: ComparativaDev[] 
         {totales.map((t) => (
           <span key={t.plazo} className="inline-flex items-center gap-1">
             <strong className={t.total ? "text-foreground" : ""}>{t.plazo}</strong>
-            {t.total} tarea(s)
+            {t.total} asig.
             {t.total > 0 && (
               <span className={cn("font-bold", pctTone(t.cumplimiento))}>{t.cumplimiento}%</span>
             )}

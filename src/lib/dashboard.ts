@@ -504,13 +504,16 @@ async function buildComparativa(
 
   const out: ComparativaDev[] = [];
   for (const row of byPer.values()) {
+    let totalAsig = 0;
     for (const cat of CATEGORIAS_PLAZO) {
       const c = row.categorias[cat];
+      totalAsig += c.total;
       c.avance_promedio = c.total ? Math.round(c.avance_promedio / c.total) : 0;
       c.cumplimiento = c.total ? Math.round((c.completadas / c.total) * 100) : 0;
       c.avances_dia = Math.round((c.avances / dias) * 100) / 100;
       c.completadas_dia = Math.round((c.culminadas / dias) * 100) / 100;
     }
+    row.total = totalAsig;
     const conDatos = CATEGORIAS_PLAZO.some((cat) => {
       const c = row.categorias[cat];
       return c.total > 0 || c.avances > 0 || c.culminadas > 0 || c.apoyos > 0;
@@ -518,7 +521,7 @@ async function buildComparativa(
     // Solo integrantes de la gestion con rol; otros usuarios de la empresa no cuentan.
     if (conDatos && nombres.has(row.Per_Cod)) out.push(row);
   }
-  return out.sort((a, b) => b.total - a.total);
+  return out.sort((a, b) => b.total - a.total || b.apoyos - a.apoyos);
 }
 
 /** Ranking "quien apoyo mas": tareas donde cada persona figura como apoyo. */
@@ -1186,20 +1189,44 @@ async function buildSerieEquipo(
   }
 
   const [avaRows, finRows, avaPlazoRows, finPlazoRows] = await Promise.all([
+    // avg_pct = promedio del ultimo % reportado por tarea ese dia (no de todos los reportes).
     prisma.$queryRawUnsafe<AvaAgg[]>(
-      `SELECT DATE_FORMAT(av.Ava_Fecha, '%Y-%m-%d') AS dia,
-              COUNT(*) AS avances,
-              AVG(av.Ava_Porcentaje) AS avg_pct,
-              COUNT(DISTINCT av.Tar_Cod) AS tareas,
-              COUNT(DISTINCT av.Usu_Cod) AS autores
-       FROM aud_tareas_avances av
-       INNER JOIN aud_tareas t ON t.Tar_Cod = av.Tar_Cod AND t.Tar_Est = 'A' AND t.Emp_Cod = ?
-       WHERE av.Ava_Est = 'A'
-         AND DATE(av.Ava_Fecha) >= ?
-         AND DATE(av.Ava_Fecha) <= ?
-         ${perFilter}
-       GROUP BY DATE_FORMAT(av.Ava_Fecha, '%Y-%m-%d')
-       ORDER BY dia ASC`,
+      `SELECT p.dia,
+              SUM(p.avances_tar) AS avances,
+              AVG(p.ultimo_pct) AS avg_pct,
+              COUNT(*) AS tareas,
+              MAX(a.autores) AS autores
+       FROM (
+         SELECT DATE_FORMAT(av.Ava_Fecha, '%Y-%m-%d') AS dia,
+                av.Tar_Cod,
+                COUNT(*) AS avances_tar,
+                SUBSTRING_INDEX(
+                  GROUP_CONCAT(av.Ava_Porcentaje ORDER BY av.Ava_Fecha DESC, av.Ava_Cod DESC),
+                  ',',
+                  1
+                ) + 0 AS ultimo_pct
+         FROM aud_tareas_avances av
+         INNER JOIN aud_tareas t ON t.Tar_Cod = av.Tar_Cod AND t.Tar_Est = 'A' AND t.Emp_Cod = ?
+         WHERE av.Ava_Est = 'A'
+           AND DATE(av.Ava_Fecha) >= ?
+           AND DATE(av.Ava_Fecha) <= ?
+           ${perFilter}
+         GROUP BY DATE_FORMAT(av.Ava_Fecha, '%Y-%m-%d'), av.Tar_Cod
+       ) p
+       INNER JOIN (
+         SELECT DATE_FORMAT(av.Ava_Fecha, '%Y-%m-%d') AS dia,
+                COUNT(DISTINCT av.Usu_Cod) AS autores
+         FROM aud_tareas_avances av
+         INNER JOIN aud_tareas t ON t.Tar_Cod = av.Tar_Cod AND t.Tar_Est = 'A' AND t.Emp_Cod = ?
+         WHERE av.Ava_Est = 'A'
+           AND DATE(av.Ava_Fecha) >= ?
+           AND DATE(av.Ava_Fecha) <= ?
+           ${perFilter}
+         GROUP BY DATE_FORMAT(av.Ava_Fecha, '%Y-%m-%d')
+       ) a ON a.dia = p.dia
+       GROUP BY p.dia
+       ORDER BY p.dia ASC`,
+      ...avaParams,
       ...avaParams
     ),
     prisma.$queryRawUnsafe<FinAgg[]>(
@@ -1361,16 +1388,13 @@ export async function getDashboardMetrics(
   }
 
   for (const t of tareas) {
+    // Mismas 3 cubetas que resumirTareas / KPIs (Asignado y Otros cuentan como Pendiente).
     const estado =
       t.Tar_Estado === "Finalizada" || (t.Ava_Porcentaje || 0) >= 100
         ? "Finalizada"
         : t.Tar_Estado === "En Proceso" || (t.Ava_Porcentaje || 0) > 0
           ? "En Proceso"
-          : t.Tar_Estado === "Asignado"
-            ? "Asignado"
-            : t.Tar_Estado === "Pendiente"
-              ? "Pendiente"
-              : "Otro";
+          : "Pendiente";
     estadoMap.set(estado, (estadoMap.get(estado) || 0) + 1);
 
     const prio = t.Tar_Prioridad || "Media";
