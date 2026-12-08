@@ -4,6 +4,8 @@ import Link from "next/link";
 import { AlertTriangle, Bell, Building2, Monitor, Settings, Users } from "lucide-react";
 import Topbar from "@/components/layout/Topbar";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { useAuth } from "@/contexts/AuthContext";
+import { hasRolePermission } from "@/lib/auth/role-permissions";
 
 const sections = [
   {
@@ -56,6 +58,11 @@ const sections = [
 ] as const;
 
 export default function ConfiguracionPage() {
+  const { user } = useAuth();
+  const visibleSections = sections.filter(
+    (section) => section.href !== "/configuracion/incidencias" || hasRolePermission(user, "incidencias.ver")
+  );
+
   return (
     <>
       <Topbar title="Configuracion" subtitle="Administracion" />
@@ -65,7 +72,7 @@ export default function ConfiguracionPage() {
           politicas de ExaMonitor.
         </p>
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          {sections.map((s) => {
+          {visibleSections.map((s) => {
             const Icon = s.icon;
             return (
               <Link key={s.href} href={s.href} className="block">

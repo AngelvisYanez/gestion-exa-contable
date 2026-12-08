@@ -1,0 +1,162 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, writeFileSync, unlinkSync, rmdirSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { it } from "node:test";
+import { NextRequest } from "next/server";
+import { middleware } from "@/middleware";
+import { getPrisma } from "@/lib/db";
+import { tasksDbDis } from "@/lib/empresa";
+import { createSessionToken, SESSION_COOKIE } from "@/lib/auth/session";
+import { loadRolePermissions } from "@/lib/auth/role-permissions-db";
+import { effectiveRolePermissions, type RolePermissions } from "@/lib/auth/role-permissions";
+import type { UserRole } from "@/lib/auth/users";
+import { GET as getUsuarios, POST as postUsuarios } from "../config/usuarios/route";
+import { GET, POST } from "./route";
+
+async function session(role: UserRole, overrides?: Partial<RolePermissions>) {
+  return createSessionToken({
+    username: "1712345678",
+    cedula: "1712345678",
+    name: "Usuario de prueba",
+    role,
+    projects: ["exa"],
+    perCod: 42,
+    usuCod: 10,
+    prsCod: 5,
+    empCod: 96,
+    dbDis: "exa",
+    teamName: "Usuario de prueba",
+    permissions: effectiveRolePermissions(role, overrides),
+  });
+}
+
+function request(path: string, token?: string, body?: Record<string, unknown>) {
+  return new NextRequest(`http://localhost${path}`, {
+    method: body ? "POST" : "GET",
+    headers: token ? { cookie: `${SESSION_COOKIE}=${token}` } : undefined,
+    body: body ? JSON.stringify(body) : undefined,
+  });
+}
+
+const page = "/configuracion/incidencias";
+const api = "/api/incidencias";
+const usersApi = "/api/config/usuarios";
+const changeStatus = { action: "estado", Inc_Cod: 42, estado: "En revision" };
+
+it("controla la página de Incidencias de forma independiente de Configuración y Plan de acción", async () => {
+  const noAccess = await session("manager", { "incidencias.ver": false });
+  const denied = await middleware(request(page, noAccess));
+  assert.equal(denied.status, 307);
+  assert.equal(new URL(denied.headers.get("location")!).pathname, "/");
+
+  const readOnly = await session("developer", { "incidencias.ver": true });
+  assert.equal((await middleware(request(page, readOnly))).status, 200);
+  assert.equal((await middleware(request("/configuracion", readOnly))).status, 307);
+  assert.equal((await middleware(request("/plan-de-accion", readOnly))).status, 307);
+});
+
+it("rechaza la API sin sesión o sin acceso, y exige Gestionar en cada acción", async () => {
+  const noAccess = await session("manager", { "incidencias.ver": false });
+  const readOnly = await session("developer", { "incidencias.ver": true });
+  assert.equal((await GET(request(api))).status, 401);
+  assert.equal((await POST(request(api, undefined, changeStatus))).status, 401);
+  assert.equal((await GET(request(`${api}?eventos=42`, noAccess))).status, 403);
+  assert.equal((await POST(request(api, noAccess, changeStatus))).status, 403);
+  for (const action of ["estado", "analizar", "registrar_hito", "cursor_proponer", "crear_tarea"]) {
+    assert.equal((await POST(request(api, readOnly, { ...changeStatus, action }))).status, 403, action);
+  }
+});
+
+it("guarda, audita y restablece los permisos y aplica sus cambios a la bandeja tras renovar la sesión", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "exa-incidencias-"));
+  const log = join(dir, "error.log");
+  const previousLog = process.env.EXA_ERROR_LOG;
+  t.after(() => {
+    if (previousLog === undefined) delete process.env.EXA_ERROR_LOG;
+    else process.env.EXA_ERROR_LOG = previousLog;
+    unlinkSync(log);
+    rmdirSync(dir);
+  });
+  writeFileSync(log, "[08-Dec-2026 12:00:00] PHP Warning: Aviso de prueba in ejemplo.php on line 10\n");
+  process.env.EXA_ERROR_LOG = log;
+
+  const prisma = getPrisma(tasksDbDis());
+  const stored = new Map<string, number>();
+  const audit: unknown[][] = [];
+  const imports: unknown[][] = [];
+  const updates: unknown[][] = [];
+  const executeRaw = async (sql: string, ...params: unknown[]) => {
+    if (sql.includes("INSERT INTO aud_panel_permisos_rol")) stored.set(String(params[1]), Number(params[2]));
+    if (sql.includes("DELETE FROM aud_panel_permisos_rol")) stored.clear();
+    if (sql.includes("INSERT INTO aud_panel_auditoria")) audit.push(params);
+    if (/INSERT INTO aud_incidencias\s/.test(sql)) imports.push(params);
+    if (sql.includes("UPDATE aud_incidencias SET Inc_Estado")) updates.push(params);
+    return 1;
+  };
+  const queryRaw = async (sql: string, role?: string) => {
+    if (sql.includes("FROM aud_panel_permisos_rol") && role === "developer") {
+      return [...stored].map(([Perm_Codigo, Perm_Habilitado]) => ({ Perm_Codigo, Perm_Habilitado }));
+    }
+    return [];
+  };
+  Object.defineProperties(prisma, {
+    $executeRawUnsafe: { value: executeRaw },
+    $queryRawUnsafe: { value: queryRaw },
+  });
+
+  const manager = await session("manager");
+  async function grant(permiso: string) {
+    const response = await postUsuarios(request(usersApi, manager, {
+      action: "permission", rol: "developer", permiso, habilitado: true,
+    }));
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).rolePermissions.developer[permiso], true);
+  }
+  const developerSession = async () => session("developer", await loadRolePermissions(tasksDbDis(), "developer"));
+  const initialSession = await developerSession();
+  assert.equal((await GET(request(api, initialSession))).status, 403);
+
+  await grant("incidencias.ver");
+  const reloaded = await getUsuarios(request(usersApi, manager));
+  assert.equal(reloaded.status, 200);
+  assert.equal((await reloaded.json()).rolePermissions.developer["incidencias.ver"], true);
+  assert.equal((await GET(request(api, initialSession))).status, 403);
+
+  const reader = await developerSession();
+  const listing = await GET(request(`${api}?sync=1&assignees=1`, reader));
+  assert.equal(listing.status, 200);
+  const listingBody = await listing.json();
+  assert.equal(listingBody.logConfigured, true);
+  assert.equal("asignables" in listingBody, false);
+  assert.equal(imports.length, 0);
+  assert.equal((await GET(request(`${api}?eventos=42`, reader))).status, 200);
+
+  await grant("incidencias.gestionar");
+  const operator = await developerSession();
+  assert.equal((await GET(request(`${api}?sync=0`, operator))).status, 200);
+  assert.equal(imports.length, 0);
+  assert.equal((await GET(request(api, operator))).status, 200);
+  assert.equal(imports.length, 1);
+  assert.equal((await POST(request(api, operator, changeStatus))).status, 200);
+  assert.deepEqual(updates, [["En revision", 42]]);
+  assert.equal((await POST(request(api, operator, { action: "crear_tarea", perCodAsignar: 42 }))).status, 403);
+  assert.equal((await POST(request(api, reader, changeStatus))).status, 403);
+
+  const withoutTasks = await session("developer", {
+    ...(await loadRolePermissions(tasksDbDis(), "developer")),
+    "tareas.crear": false,
+  });
+  for (const action of ["registrar_hito", "cursor_proponer", "crear_tarea"]) {
+    assert.equal((await POST(request(api, withoutTasks, { action }))).status, 403, action);
+  }
+
+  const reset = await postUsuarios(request(usersApi, manager, { action: "reset_permissions", rol: "developer" }));
+  assert.equal(reset.status, 200);
+  const resetPermissions = (await reset.json()).rolePermissions.developer;
+  assert.equal(resetPermissions["incidencias.ver"], false);
+  assert.equal(resetPermissions["incidencias.gestionar"], false);
+  assert.equal((await GET(request(api, await developerSession()))).status, 403);
+  assert.deepEqual(audit.map((entry) => entry[0]), ["permiso_activado", "permiso_activado", "permisos_restablecidos"]);
+  assert.deepEqual(audit.slice(0, 2).map((entry) => entry[7]), ["incidencias.ver", "incidencias.gestionar"]);
+});

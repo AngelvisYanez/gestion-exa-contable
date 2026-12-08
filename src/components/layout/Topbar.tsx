@@ -172,14 +172,6 @@ export default function Topbar({ title, subtitle, showDbSelector = true }: Props
                     Config. general
                   </Link>
                   <Link
-                    href="/configuracion/incidencias"
-                    onClick={() => setOpen(false)}
-                    className="flex min-h-11 items-center gap-3 px-4 py-2.5 text-xs font-medium text-brand-gray-700 hover:bg-brand-gray-100"
-                  >
-                    <Settings className="w-3.5 h-3.5" strokeWidth={1.8} />
-                    Monitor de incidencias
-                  </Link>
-                  <Link
                     href="/configuracion/examonitor"
                     onClick={() => setOpen(false)}
                     className="flex min-h-11 items-center gap-3 px-4 py-2.5 text-xs font-medium text-brand-gray-700 hover:bg-brand-gray-100"
@@ -188,6 +180,16 @@ export default function Topbar({ title, subtitle, showDbSelector = true }: Props
                     Config. ExaMonitor
                   </Link>
                 </>
+              )}
+              {hasRolePermission(user, "incidencias.ver") && (
+                <Link
+                  href="/configuracion/incidencias"
+                  onClick={() => setOpen(false)}
+                  className="flex min-h-11 items-center gap-3 px-4 py-2.5 text-xs font-medium text-brand-gray-700 hover:bg-brand-gray-100"
+                >
+                  <Settings className="w-3.5 h-3.5" strokeWidth={1.8} />
+                  Monitor de incidencias
+                </Link>
               )}
               <button
                 type="button"

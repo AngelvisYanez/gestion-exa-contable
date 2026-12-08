@@ -1,6 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
+  ROLE_PERMISSION_CATALOG,
   ROLE_PERMISSION_KEYS,
   decodeRolePermissions,
   defaultRolePermissions,
@@ -36,6 +37,32 @@ describe("permisos por rol", () => {
     assert.equal(permissions["monitoreo.ver"], true);
   });
 
+  it("publica Ver y Gestionar en Incidencias y exige Ver para gestionar", () => {
+    assert.deepEqual(
+      ROLE_PERMISSION_CATALOG.filter(({ modulo }) => modulo === "Incidencias").map(({ key, accion }) => [key, accion]),
+      [["incidencias.ver", "Ver"], ["incidencias.gestionar", "Gestionar"]]
+    );
+    for (const role of ["atencion", "developer"] as const) {
+      assert.equal(hasRolePermission({ role }, "incidencias.ver"), false);
+      assert.equal(hasRolePermission({ role }, "incidencias.gestionar"), false);
+    }
+    const actor = { role: "manager" as const, permissions: { "incidencias.ver": false } };
+    assert.equal(hasRolePermission(actor, "incidencias.gestionar"), false);
+  });
+
+  it("conserva los ajustes de las cookies de 18 permisos", () => {
+    const previous = "000000000000000010";
+    const developer = decodeRolePermissions("developer", previous, 3);
+    assert.equal(developer["tareas.ver"], false);
+    assert.equal(developer["monitoreo.ver"], true);
+    assert.equal(developer["incidencias.ver"], false);
+    assert.equal(developer["incidencias.gestionar"], false);
+    const manager = decodeRolePermissions("manager", previous, 3);
+    assert.equal(manager["tareas.ver"], false);
+    assert.equal(manager["incidencias.ver"], true);
+    assert.equal(manager["incidencias.gestionar"], true);
+  });
+
   it("permite desactivar un permiso que el rol traia", () => {
     const permissions = effectiveRolePermissions("atencion", { "tareas.crear": false });
     assert.equal(permissions["tareas.crear"], false);
@@ -62,13 +89,15 @@ describe("permisos por rol", () => {
   });
 
   it("guarda todos los permisos en la cookie compacta", () => {
-    const overrides = { "tickets.asignar": false, "monitoreo.ver": true };
+    const overrides = { "tickets.asignar": false, "monitoreo.ver": true, "incidencias.ver": true };
     const encoded = encodeRolePermissions("atencion", overrides);
     assert.equal(encoded.length, ROLE_PERMISSION_KEYS.length);
     const decoded = decodeRolePermissions("atencion", encoded);
     assert.equal(decoded["tickets.asignar"], false);
     assert.equal(decoded["monitoreo.ver"], true);
     assert.equal(decoded["tareas.crear"], true);
+    assert.equal(decoded["incidencias.ver"], true);
+    assert.equal(decoded["incidencias.gestionar"], false);
   });
 
   it("lee cookies viejas de 10 permisos y completa los nuevos con el valor inicial", () => {

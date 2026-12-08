@@ -22,6 +22,14 @@ export const maxDuration = 120;
 
 export async function GET(req: NextRequest) {
   try {
+    const session = await getSessionFromRequest(req);
+    if (!session) {
+      return NextResponse.json({ success: false, message: "No autenticado" }, { status: 401 });
+    }
+    if (!hasRolePermission(session, "incidencias.ver")) {
+      return NextResponse.json({ success: false, message: "Tu rol no tiene acceso a incidencias." }, { status: 403 });
+    }
+    const canManage = hasRolePermission(session, "incidencias.gestionar");
     const sp = req.nextUrl.searchParams;
     const db = tasksDbDis(sp.get("Ses_Dat_Dis"));
     const estado = sp.get("estado") || "todos";
@@ -30,8 +38,9 @@ export async function GET(req: NextRequest) {
     const fechaDesde = sp.get("fechaDesde") || "";
     const fechaHasta = sp.get("fechaHasta") || "";
     const q = sp.get("q") || "";
-    const sync = sp.get("sync") !== "0";
-    const withAssignees = sp.get("assignees") === "1";
+    const sync = canManage && sp.get("sync") !== "0";
+    const withAssignees = canManage && sp.get("assignees") === "1" &&
+      hasRolePermission(session, "tareas.crear") && hasRolePermission(session, "tareas.asignar");
     const eventIncCod = Number(sp.get("eventos"));
     if (Number.isSafeInteger(eventIncCod) && eventIncCod > 0) {
       return NextResponse.json({ success: true, eventos: await listIncidenciaEventos(db, eventIncCod) });
@@ -55,12 +64,18 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
+    const session = await getSessionFromRequest(req);
+    if (!session) {
+      return NextResponse.json({ success: false, message: "No autenticado" }, { status: 401 });
+    }
+    if (!hasRolePermission(session, "incidencias.gestionar")) {
+      return NextResponse.json({ success: false, message: "Tu rol no puede gestionar incidencias." }, { status: 403 });
+    }
     const body = await req.json();
     const db = tasksDbDis(body.Ses_Dat_Dis);
     const action = String(body.action || "");
 
     if (action === "registrar_hito") {
-      const session = await getSessionFromRequest(req);
       if (!hasRolePermission(session, "tareas.crear")) {
         return NextResponse.json({ success: false, message: "Tu rol no puede registrar hitos." }, { status: 403 });
       }
@@ -75,7 +90,6 @@ export async function POST(req: NextRequest) {
     }
 
     if (action === "cursor_proponer") {
-      const session = await getSessionFromRequest(req);
       if (!hasRolePermission(session, "tareas.crear")) {
         return NextResponse.json({ success: false, message: "Tu rol no puede solicitar correcciones." }, { status: 403 });
       }
@@ -95,7 +109,6 @@ export async function POST(req: NextRequest) {
     }
 
     if (action === "crear_tarea") {
-      const session = await getSessionFromRequest(req);
       if (!hasRolePermission(session, "tareas.crear")) {
         return NextResponse.json({ success: false, message: "Tu rol no puede crear tareas." }, { status: 403 });
       }

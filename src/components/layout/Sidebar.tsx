@@ -121,7 +121,7 @@ const navGroups: NavGroup[] = [
       {
         href: "/configuracion/incidencias",
         label: "Incidencias",
-        permission: "configuracion.administrar",
+        permission: "incidencias.ver",
         icon: <AlertTriangle className="w-[17px] h-[17px]" strokeWidth={1.8} />,
       },
       {

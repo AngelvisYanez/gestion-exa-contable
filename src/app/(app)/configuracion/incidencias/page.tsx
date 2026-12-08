@@ -122,8 +122,9 @@ function proyectoTone(proyecto: string | null | undefined) {
 
 export default function IncidenciasPage() {
   const { db, user } = useAuth();
-  const canCreateTask = hasRolePermission(user, "tareas.crear");
-  const canAssignTask = hasRolePermission(user, "tareas.asignar");
+  const canManage = hasRolePermission(user, "incidencias.gestionar");
+  const canCreateTask = canManage && hasRolePermission(user, "tareas.crear");
+  const canAssignTask = canCreateTask && hasRolePermission(user, "tareas.asignar");
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -207,7 +208,7 @@ export default function IncidenciasPage() {
         `&proyecto=${encodeURIComponent(filtroProyecto)}` +
         `&fechaDesde=${encodeURIComponent(fechaDesde)}` +
         `&fechaHasta=${encodeURIComponent(fechaHasta)}` +
-        `&q=${encodeURIComponent(q)}&assignees=1`;
+        `&q=${encodeURIComponent(q)}&assignees=${canAssignTask ? "1" : "0"}`;
       const res = await fetch(url);
       const j = await res.json();
       if (!j.success) throw new Error(j.message || "Error al cargar incidencias");
@@ -222,7 +223,7 @@ export default function IncidenciasPage() {
     } finally {
       setLoading(false);
     }
-  }, [db, filtroEstado, filtroNivel, filtroProyecto, fechaDesde, fechaHasta, q]);
+  }, [db, filtroEstado, filtroNivel, filtroProyecto, fechaDesde, fechaHasta, q, canAssignTask]);
 
   useEffect(() => {
     void load();
@@ -567,7 +568,7 @@ export default function IncidenciasPage() {
                             Generar tarea
                           </Button>
                         )}
-                      {inc.Inc_Estado === "Nueva" && (
+                      {canManage && inc.Inc_Estado === "Nueva" && (
                         <Button
                           type="button"
                           size="sm"
@@ -577,7 +578,7 @@ export default function IncidenciasPage() {
                           Revisar
                         </Button>
                       )}
-                      {inc.Inc_Estado !== "Ignorada" && inc.Inc_Estado !== "Resuelta" && (
+                      {canManage && inc.Inc_Estado !== "Ignorada" && inc.Inc_Estado !== "Resuelta" && (
                         <Button
                           type="button"
                           size="sm"
@@ -588,7 +589,7 @@ export default function IncidenciasPage() {
                           Ignorar
                         </Button>
                       )}
-                      {(inc.Inc_Estado === "Tarea creada" || inc.Inc_Estado === "En revision") && (
+                      {canManage && (inc.Inc_Estado === "Tarea creada" || inc.Inc_Estado === "En revision") && (
                         <Button
                           type="button"
                           size="sm"
@@ -688,7 +689,7 @@ export default function IncidenciasPage() {
                                   Tarea
                                 </Button>
                               )}
-                            {inc.Inc_Estado === "Nueva" && (
+                            {canManage && inc.Inc_Estado === "Nueva" && (
                               <Button
                                 type="button"
                                 size="sm"
@@ -698,7 +699,7 @@ export default function IncidenciasPage() {
                                 Revisar
                               </Button>
                             )}
-                            {inc.Inc_Estado !== "Ignorada" && inc.Inc_Estado !== "Resuelta" && (
+                            {canManage && inc.Inc_Estado !== "Ignorada" && inc.Inc_Estado !== "Resuelta" && (
                               <Button
                                 type="button"
                                 size="sm"
@@ -708,7 +709,7 @@ export default function IncidenciasPage() {
                                 <EyeOff className="size-3.5" />
                               </Button>
                             )}
-                            {(inc.Inc_Estado === "Tarea creada" ||
+                            {canManage && (inc.Inc_Estado === "Tarea creada" ||
                               inc.Inc_Estado === "En revision") && (
                               <Button
                                 type="button"
@@ -878,7 +879,7 @@ export default function IncidenciasPage() {
                 {cursorLoading ? "Iniciando Cursor..." : cursorConfirm ? "Autorizar propuesta" : "Proponer corrección con Cursor"}
               </Button>
             )}
-            {detail?.Inc_Cod && (
+            {canManage && detail?.Inc_Cod && (
               <Button type="button" variant="outline" disabled={analizando} onClick={() => void analizar(detail)}>
                 {analizando ? <Loader2 className="size-4 animate-spin" /> : null}
                 {analizando ? "Analizando..." : "Analizar con IA"}
@@ -887,7 +888,7 @@ export default function IncidenciasPage() {
             <Button type="button" variant="secondary" onClick={() => setDetail(null)}>
               Cerrar
             </Button>
-            {detail && !detail.Tar_Cod && detail.Inc_Estado !== "Ignorada" && (
+            {canCreateTask && detail && !detail.Tar_Cod && detail.Inc_Estado !== "Ignorada" && detail.Inc_Estado !== "Resuelta" && (
               <Button
                 type="button"
                 onClick={() => {

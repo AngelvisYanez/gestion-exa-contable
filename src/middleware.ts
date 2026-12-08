@@ -72,9 +72,9 @@ export async function middleware(req: NextRequest) {
   if (pathname.startsWith("/plan-de-accion") && !hasRolePermission(session, "plan_accion.ver")) {
     return deny(req, "Tu rol no tiene acceso al plan de accion.");
   }
-  // Incidencias lo usan el plan de accion y la pantalla de configuracion.
-  if (pathname.startsWith("/api/incidencias") &&
-      !hasRolePermission(session, "plan_accion.ver") && !puedeConfigurar) {
+  const esIncidencias =
+    pathname === "/configuracion/incidencias" || pathname.startsWith("/configuracion/incidencias/");
+  if (esIncidencias && !hasRolePermission(session, "incidencias.ver")) {
     return deny(req, "Tu rol no tiene acceso a incidencias.");
   }
   if ((pathname.startsWith("/monitoreo") || pathname.startsWith("/api/dashboard")) &&
@@ -87,7 +87,7 @@ export async function middleware(req: NextRequest) {
   if (esPlanAccion && !puedeConfigurar && !hasRolePermission(session, "plan_accion.ver")) {
     return deny(req, "Tu rol no tiene acceso al plan de accion.");
   }
-  if (!esPlanAccion &&
+  if (!esPlanAccion && !esIncidencias &&
       (pathname.startsWith("/configuracion") || pathname.startsWith("/api/config")) &&
       !puedeConfigurar) {
     return deny(req, "Tu rol no tiene acceso a la configuracion.");

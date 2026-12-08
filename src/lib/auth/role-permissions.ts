@@ -23,6 +23,8 @@ export const ROLE_PERMISSION_KEYS = [
   "plan_accion.ver",
   "monitoreo.ver",
   "configuracion.administrar",
+  "incidencias.ver",
+  "incidencias.gestionar",
 ] as const;
 
 export type RolePermissionKey = (typeof ROLE_PERMISSION_KEYS)[number];
@@ -30,12 +32,12 @@ export type RolePermissions = Record<RolePermissionKey, boolean>;
 
 /** Cantidad de permisos que guardaban las cookies anteriores a la version 3. */
 const LEGACY_KEY_COUNT = 10;
+const VERSION_3_KEY_COUNT = 18;
 
 /**
- * Version de la cookie de permisos. La 3 guarda todos los permisos y ya no
- * limita a los valores iniciales del rol.
+ * Version de la cookie de permisos. La 4 agrega los permisos de incidencias.
  */
-export const PERMISSIONS_VERSION = 3;
+export const PERMISSIONS_VERSION = 4;
 
 export type RolePermissionInfo = {
   key: RolePermissionKey;
@@ -61,9 +63,11 @@ export const ROLE_PERMISSION_CATALOG: RolePermissionInfo[] = [
   { key: "mis_tareas.ver", modulo: "Mis tareas", accion: "Ver asignadas", descripcion: "Ver el trabajo asignado a la persona." },
   { key: "capacitaciones.ver", modulo: "Capacitaciones", accion: "Ver y programar", descripcion: "Ver el calendario y programar capacitaciones propias." },
   { key: "capacitaciones.gestionar", modulo: "Capacitaciones", accion: "Gestionar", descripcion: "Elegir responsable, editar, finalizar y eliminar capacitaciones." },
-  { key: "plan_accion.ver", modulo: "Plan de accion", accion: "Ver", descripcion: "Plan de accion e incidencias." },
+  { key: "plan_accion.ver", modulo: "Plan de accion", accion: "Ver", descripcion: "Entrar al plan de acción." },
   { key: "monitoreo.ver", modulo: "Monitoreo", accion: "Ver", descripcion: "Monitoreo, dashboard del equipo y capturas." },
   { key: "configuracion.administrar", modulo: "Configuracion", accion: "Administrar", descripcion: "Usuarios, permisos y ajustes de la gestion." },
+  { key: "incidencias.ver", modulo: "Incidencias", accion: "Ver", descripcion: "Consultar la bandeja, el detalle y el historial de incidencias." },
+  { key: "incidencias.gestionar", modulo: "Incidencias", accion: "Gestionar", descripcion: "Sincronizar el log, cambiar estados y analizar incidencias. Crear tareas, registrar hitos y solicitar correcciones requiere además el permiso de crear tareas." },
 ];
 
 export const ROLE_PERMISSION_LABELS = Object.fromEntries(
@@ -83,6 +87,7 @@ const REQUIERE: Partial<Record<RolePermissionKey, RolePermissionKey>> = {
   "tickets.convertir": "tickets.ver",
   "tickets.reabrir": "tickets.ver",
   "capacitaciones.gestionar": "capacitaciones.ver",
+  "incidencias.gestionar": "incidencias.ver",
 };
 
 export function permissionRequires(key: RolePermissionKey): RolePermissionKey | null {
@@ -119,6 +124,8 @@ const DEFAULTS: Record<UserRole, RolePermissions> = {
     "plan_accion.ver": false,
     "monitoreo.ver": false,
     "configuracion.administrar": false,
+    "incidencias.ver": false,
+    "incidencias.gestionar": false,
   },
   developer: {
     "tareas.ver": true,
@@ -140,6 +147,8 @@ const DEFAULTS: Record<UserRole, RolePermissions> = {
     "plan_accion.ver": false,
     "monitoreo.ver": false,
     "configuracion.administrar": false,
+    "incidencias.ver": false,
+    "incidencias.gestionar": false,
   },
 };
 
@@ -182,13 +191,8 @@ export function decodeRolePermissions(
   let overrides: Partial<RolePermissions> | undefined;
   if (encoded && !/[^01]/.test(encoded)) {
     // Una cookie vieja trae solo los primeros permisos; los nuevos usan el valor inicial.
-    const count =
-      encoded.length === ROLE_PERMISSION_KEYS.length
-        ? ROLE_PERMISSION_KEYS.length
-        : encoded.length === LEGACY_KEY_COUNT
-          ? LEGACY_KEY_COUNT
-          : 0;
-    if (count) {
+    const count = encoded.length;
+    if ([ROLE_PERMISSION_KEYS.length, VERSION_3_KEY_COUNT, LEGACY_KEY_COUNT].includes(count)) {
       overrides = Object.fromEntries(
         ROLE_PERMISSION_KEYS.slice(0, count).map((key, index) => [key, encoded[index] === "1"])
       ) as Partial<RolePermissions>;
