@@ -1,3 +1,5 @@
+import { maybeNotifyGestionWhatsapp } from "@/lib/whatsapp/gestion-notify";
+
 export type AppEventType =
   | "tarea_creada"
   | "tarea_asignada"
@@ -171,6 +173,7 @@ export function publishEvent(
   if (buf.length > 80) buf.length = 80;
 
   queueForAgent(event);
+  maybeNotifyGestionWhatsapp(event);
 
   for (const listener of listeners()) {
     try {

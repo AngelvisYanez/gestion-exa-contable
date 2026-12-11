@@ -25,6 +25,7 @@ export const ROLE_PERMISSION_KEYS = [
   "configuracion.administrar",
   "incidencias.ver",
   "incidencias.gestionar",
+  "whatsapp.ver",
 ] as const;
 
 export type RolePermissionKey = (typeof ROLE_PERMISSION_KEYS)[number];
@@ -33,11 +34,12 @@ export type RolePermissions = Record<RolePermissionKey, boolean>;
 /** Cantidad de permisos que guardaban las cookies anteriores a la version 3. */
 const LEGACY_KEY_COUNT = 10;
 const VERSION_3_KEY_COUNT = 18;
+const VERSION_4_KEY_COUNT = 20;
 
 /**
- * Version de la cookie de permisos. La 4 agrega los permisos de incidencias.
+ * Version de la cookie de permisos. La 5 agrega whatsapp.ver.
  */
-export const PERMISSIONS_VERSION = 4;
+export const PERMISSIONS_VERSION = 5;
 
 export type RolePermissionInfo = {
   key: RolePermissionKey;
@@ -68,6 +70,7 @@ export const ROLE_PERMISSION_CATALOG: RolePermissionInfo[] = [
   { key: "configuracion.administrar", modulo: "Configuracion", accion: "Administrar", descripcion: "Usuarios, permisos y ajustes de la gestion." },
   { key: "incidencias.ver", modulo: "Incidencias", accion: "Ver", descripcion: "Consultar la bandeja, el detalle y el historial de incidencias." },
   { key: "incidencias.gestionar", modulo: "Incidencias", accion: "Gestionar", descripcion: "Sincronizar el log, cambiar estados y analizar incidencias. Crear tareas, registrar hitos y solicitar correcciones requiere además el permiso de crear tareas." },
+  { key: "whatsapp.ver", modulo: "WhatsApp", accion: "Configurar", descripcion: "Conectar WAHA, grupo, bot y notificaciones de Gestión." },
 ];
 
 export const ROLE_PERMISSION_LABELS = Object.fromEntries(
@@ -126,6 +129,7 @@ const DEFAULTS: Record<UserRole, RolePermissions> = {
     "configuracion.administrar": false,
     "incidencias.ver": false,
     "incidencias.gestionar": false,
+    "whatsapp.ver": false,
   },
   developer: {
     "tareas.ver": true,
@@ -149,6 +153,7 @@ const DEFAULTS: Record<UserRole, RolePermissions> = {
     "configuracion.administrar": false,
     "incidencias.ver": false,
     "incidencias.gestionar": false,
+    "whatsapp.ver": false,
   },
 };
 
@@ -192,7 +197,11 @@ export function decodeRolePermissions(
   if (encoded && !/[^01]/.test(encoded)) {
     // Una cookie vieja trae solo los primeros permisos; los nuevos usan el valor inicial.
     const count = encoded.length;
-    if ([ROLE_PERMISSION_KEYS.length, VERSION_3_KEY_COUNT, LEGACY_KEY_COUNT].includes(count)) {
+    if (
+      [ROLE_PERMISSION_KEYS.length, VERSION_4_KEY_COUNT, VERSION_3_KEY_COUNT, LEGACY_KEY_COUNT].includes(
+        count
+      )
+    ) {
       overrides = Object.fromEntries(
         ROLE_PERMISSION_KEYS.slice(0, count).map((key, index) => [key, encoded[index] === "1"])
       ) as Partial<RolePermissions>;

@@ -20,6 +20,8 @@ export async function middleware(req: NextRequest) {
     pathname.startsWith("/api/auth/dev-login") ||
     pathname.startsWith("/api/monitoreo") ||
     pathname.startsWith("/api/capturas") ||
+    pathname.startsWith("/api/whatsapp/webhook") ||
+    pathname.startsWith("/api/whatsapp/cron") ||
     pathname.startsWith("/_next") ||
     pathname === "/favicon.ico" ||
     pathname === "/favicon.png" ||
@@ -87,7 +89,12 @@ export async function middleware(req: NextRequest) {
   if (esPlanAccion && !puedeConfigurar && !hasRolePermission(session, "plan_accion.ver")) {
     return deny(req, "Tu rol no tiene acceso al plan de accion.");
   }
-  if (!esPlanAccion && !esIncidencias &&
+  const esWhatsapp =
+    pathname.startsWith("/configuracion/whatsapp") || pathname.startsWith("/api/whatsapp");
+  if (esWhatsapp && !puedeConfigurar && !hasRolePermission(session, "whatsapp.ver")) {
+    return deny(req, "Tu rol no tiene acceso a WhatsApp.");
+  }
+  if (!esPlanAccion && !esIncidencias && !esWhatsapp &&
       (pathname.startsWith("/configuracion") || pathname.startsWith("/api/config")) &&
       !puedeConfigurar) {
     return deny(req, "Tu rol no tiene acceso a la configuracion.");

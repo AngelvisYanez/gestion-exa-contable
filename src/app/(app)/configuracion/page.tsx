@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { AlertTriangle, Bell, Building2, Monitor, Settings, Users } from "lucide-react";
+import { AlertTriangle, Bell, Building2, MessageCircle, Monitor, Settings, Users } from "lucide-react";
 import Topbar from "@/components/layout/Topbar";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { useAuth } from "@/contexts/AuthContext";
@@ -55,13 +55,30 @@ const sections = [
     icon: Monitor,
     cta: "Abrir configuracion →",
   },
+  {
+    href: "/configuracion/whatsapp",
+    title: "WhatsApp",
+    description:
+      "Conecta WAHA, el grupo interno, el bot de consultas y avisos al crear o asignar tareas/tickets.",
+    icon: MessageCircle,
+    cta: "Abrir WhatsApp →",
+  },
 ] as const;
 
 export default function ConfiguracionPage() {
   const { user } = useAuth();
-  const visibleSections = sections.filter(
-    (section) => section.href !== "/configuracion/incidencias" || hasRolePermission(user, "incidencias.ver")
-  );
+  const visibleSections = sections.filter((section) => {
+    if (section.href === "/configuracion/incidencias") {
+      return hasRolePermission(user, "incidencias.ver");
+    }
+    if (section.href === "/configuracion/whatsapp") {
+      return (
+        hasRolePermission(user, "whatsapp.ver") ||
+        hasRolePermission(user, "configuracion.administrar")
+      );
+    }
+    return true;
+  });
 
   return (
     <>
