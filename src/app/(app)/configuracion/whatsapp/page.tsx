@@ -36,6 +36,18 @@ type WaConfig = {
 
 type GroupOpt = { id: string; name: string };
 
+async function readJson(res: Response): Promise<Record<string, unknown>> {
+  const text = await res.text();
+  if (!text.trim()) {
+    throw new Error(`El servidor respondió ${res.status} sin contenido.`);
+  }
+  try {
+    return JSON.parse(text) as Record<string, unknown>;
+  } catch {
+    throw new Error(`Respuesta no JSON (${res.status}).`);
+  }
+}
+
 const EMPTY: WaConfig = {
   habilitado: false,
   apiUrl: "",
@@ -70,10 +82,10 @@ export default function WhatsappConfigPage() {
     setError(null);
     try {
       const res = await fetch("/api/whatsapp/config");
-      const data = await res.json();
-      if (!res.ok || !data.success) throw new Error(data.message || "No se pudo cargar");
-      setCfg({ ...EMPTY, ...data.config });
-      setWebhookUrl(data.defaults?.webhookUrl || "");
+      const data = await readJson(res);
+      if (!res.ok || !data.success) throw new Error(String(data.message || "No se pudo cargar"));
+      setCfg({ ...EMPTY, ...(data.config as WaConfig) });
+      setWebhookUrl(String((data.defaults as { webhookUrl?: string } | undefined)?.webhookUrl || ""));
     } catch (e) {
       setError(e instanceof Error ? e.message : "Error cargando config");
     } finally {
@@ -95,9 +107,9 @@ export default function WhatsappConfigPage() {
         headers: { "content-type": "application/json" },
         body: JSON.stringify(cfg),
       });
-      const data = await res.json();
-      if (!res.ok || !data.success) throw new Error(data.message || "No se pudo guardar");
-      setCfg({ ...EMPTY, ...data.config });
+      const data = await readJson(res);
+      if (!res.ok || !data.success) throw new Error(String(data.message || "No se pudo guardar"));
+      setCfg({ ...EMPTY, ...(data.config as WaConfig) });
       setMessage("Configuración guardada.");
     } catch (e) {
       setError(e instanceof Error ? e.message : "Error al guardar");
@@ -123,22 +135,24 @@ export default function WhatsappConfigPage() {
           ...extra,
         }),
       });
-      const data = await res.json();
+      const data = await readJson(res);
       if (!res.ok || data.success === false) {
-        throw new Error(data.message || data.error || data.detalle || "Acción fallida");
+        throw new Error(String(data.message || data.error || data.detalle || "Acción fallida"));
       }
       if (action === "waha_qr") {
         setStatus(String(data.status || ""));
-        setQr(data.qrDataUrl || null);
-        setMessage(data.status === "WORKING" ? "Sesión conectada." : `Estado: ${data.status}`);
+        setQr(typeof data.qrDataUrl === "string" ? data.qrDataUrl : null);
+        setMessage(data.status === "WORKING" ? "Sesión conectada." : `Estado: ${String(data.status || "")}`);
       } else if (action === "waha_discover") {
-        setGroups(Array.isArray(data.groups) ? data.groups : []);
-        setMessage(`Sesiones: ${(data.sessions || []).length} · Grupos: ${(data.groups || []).length}`);
+        const groups = Array.isArray(data.groups) ? (data.groups as GroupOpt[]) : [];
+        const sessions = Array.isArray(data.sessions) ? data.sessions : [];
+        setGroups(groups);
+        setMessage(`Sesiones: ${sessions.length} · Grupos: ${groups.length}`);
       } else if (action === "waha_join_group" && data.groupId) {
-        setCfg((c) => ({ ...c, grupoGestion: data.groupId }));
-        setMessage(`Grupo vinculado: ${data.name || data.groupId}`);
+        setCfg((c) => ({ ...c, grupoGestion: String(data.groupId) }));
+        setMessage(`Grupo vinculado: ${String(data.name || data.groupId)}`);
       } else {
-        setMessage(data.detalle || data.message || data.status || "OK");
+        setMessage(String(data.detalle || data.message || data.status || "OK"));
       }
       return data;
     } catch (e) {

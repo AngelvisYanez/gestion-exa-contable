@@ -79,11 +79,12 @@ async function listarPresencia(dbDis: string): Promise<PresenceRow[]> {
   const prisma = getPrisma(dbDis);
   return prisma.$queryRawUnsafe<PresenceRow[]>(
     `SELECT c.Per_Cod,
-            TRIM(CONCAT(IFNULL(p.Per_Nom,''),' ',IFNULL(p.Per_Ape,''))) AS Nombre,
+            TRIM(CONCAT(IFNULL(pr.Prs_Ape,''),' ',IFNULL(pr.Prs_Nom,''))) AS Nombre,
             c.Mon_Activo, c.Mon_Ultima_Conexion, c.Mon_Ventana_Activa, c.Mon_Proceso_Activo,
             tel.Tar_Cod, tar.Tar_Titulo
      FROM aud_dev_monitoreo_config c
-     INNER JOIN personal p ON p.Per_Cod = c.Per_Cod
+     INNER JOIN personal pe ON pe.Per_Cod = c.Per_Cod
+     INNER JOIN persona pr ON pr.Prs_Cod = pe.Prs_Cod
      LEFT JOIN (
        SELECT t1.Per_Cod, t1.Tar_Cod
        FROM aud_dev_telemetria t1
@@ -144,9 +145,10 @@ async function listarColaboradores(dbDis: string): Promise<Array<{ id: number; n
   const prisma = getPrisma(dbDis);
   const rows = await prisma.$queryRawUnsafe<Array<{ Per_Cod: number; Nombre: string }>>(
     `SELECT c.Per_Cod,
-            TRIM(CONCAT(IFNULL(p.Per_Nom,''),' ',IFNULL(p.Per_Ape,''))) AS Nombre
+            TRIM(CONCAT(IFNULL(pr.Prs_Ape,''),' ',IFNULL(pr.Prs_Nom,''))) AS Nombre
      FROM aud_dev_monitoreo_config c
-     INNER JOIN personal p ON p.Per_Cod = c.Per_Cod
+     INNER JOIN personal pe ON pe.Per_Cod = c.Per_Cod
+     INNER JOIN persona pr ON pr.Prs_Cod = pe.Prs_Cod
      WHERE c.Mon_Activo = 1
      ORDER BY Nombre
      LIMIT 30`
@@ -165,9 +167,10 @@ async function buildTicketsAbiertos(dbDis: string): Promise<string> {
     }>
   >(
     `SELECT tk.Tic_Cod, tk.Tic_Titulo, tk.Tic_Estado,
-            TRIM(CONCAT(IFNULL(p.Per_Nom,''),' ',IFNULL(p.Per_Ape,''))) AS Asignado
+            TRIM(CONCAT(IFNULL(pr.Prs_Ape,''),' ',IFNULL(pr.Prs_Nom,''))) AS Asignado
      FROM aud_tickets tk
-     LEFT JOIN personal p ON p.Per_Cod = tk.Per_Cod_Asignado
+     LEFT JOIN personal pe ON pe.Per_Cod = tk.Per_Cod_Asignado
+     LEFT JOIN persona pr ON pr.Prs_Cod = pe.Prs_Cod
      WHERE IFNULL(tk.Tic_Est,'A') = 'A'
        AND IFNULL(tk.Tic_Estado,'') NOT IN ('Cerrado','Cancelado','Resuelto','Finalizado')
      ORDER BY tk.Tic_Cod DESC
@@ -197,7 +200,7 @@ async function consultarTarea(dbDis: string, tarCod: number): Promise<string> {
     }>
   >(
     `SELECT t.Tar_Cod, t.Tar_Titulo, t.Tar_Estado, t.Tar_Prioridad, t.Tar_Fecha_Fin,
-            GROUP_CONCAT(DISTINCT TRIM(CONCAT(IFNULL(p.Per_Nom,''),' ',IFNULL(p.Per_Ape,''))) SEPARATOR ', ') AS Asignados,
+            GROUP_CONCAT(DISTINCT TRIM(CONCAT(IFNULL(pr.Prs_Ape,''),' ',IFNULL(pr.Prs_Nom,''))) SEPARATOR ', ') AS Asignados,
             (
               SELECT a.Ava_Descripcion FROM aud_tareas_avances a
               WHERE a.Tar_Cod = t.Tar_Cod ORDER BY a.Ava_Fecha DESC LIMIT 1
@@ -208,7 +211,8 @@ async function consultarTarea(dbDis: string, tarCod: number): Promise<string> {
             ) AS UltimoPct
      FROM aud_tareas t
      LEFT JOIN aud_tareas_asignadas ta ON ta.Tar_Cod = t.Tar_Cod AND IFNULL(ta.Tas_Est,'A') = 'A'
-     LEFT JOIN personal p ON p.Per_Cod = ta.Per_Cod
+     LEFT JOIN personal pe ON pe.Per_Cod = ta.Per_Cod
+     LEFT JOIN persona pr ON pr.Prs_Cod = pe.Prs_Cod
      WHERE t.Tar_Cod = ?
      GROUP BY t.Tar_Cod, t.Tar_Titulo, t.Tar_Estado, t.Tar_Prioridad, t.Tar_Fecha_Fin
      LIMIT 1`,

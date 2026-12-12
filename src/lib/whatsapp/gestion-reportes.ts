@@ -37,10 +37,11 @@ export async function buildReportePendientesGestion(dbDis?: string | null): Prom
 
   const tareas = await prisma.$queryRawUnsafe<TareaRow[]>(
     `SELECT t.Tar_Cod, t.Tar_Titulo, t.Tar_Estado, t.Tar_Prioridad, t.Tar_Fecha_Fin,
-            GROUP_CONCAT(DISTINCT TRIM(CONCAT(IFNULL(p.Per_Nom,''),' ',IFNULL(p.Per_Ape,''))) SEPARATOR ', ') AS Asignados
+            GROUP_CONCAT(DISTINCT TRIM(CONCAT(IFNULL(pr.Prs_Ape,''),' ',IFNULL(pr.Prs_Nom,''))) SEPARATOR ', ') AS Asignados
      FROM aud_tareas t
      LEFT JOIN aud_tareas_asignadas a ON a.Tar_Cod = t.Tar_Cod AND IFNULL(a.Tas_Est,'A') = 'A'
-     LEFT JOIN personal p ON p.Per_Cod = a.Per_Cod
+     LEFT JOIN personal pe ON pe.Per_Cod = a.Per_Cod
+     LEFT JOIN persona pr ON pr.Prs_Cod = pe.Prs_Cod
      WHERE IFNULL(t.Tar_Est,'A') = 'A'
        AND IFNULL(t.Tar_Estado,'') NOT IN ('Finalizada','Cancelada')
      GROUP BY t.Tar_Cod, t.Tar_Titulo, t.Tar_Estado, t.Tar_Prioridad, t.Tar_Fecha_Fin
@@ -52,9 +53,10 @@ export async function buildReportePendientesGestion(dbDis?: string | null): Prom
 
   const tickets = await prisma.$queryRawUnsafe<TicketRow[]>(
     `SELECT tk.Tic_Cod, tk.Tic_Titulo, tk.Tic_Estado, tk.Tic_Prioridad,
-            TRIM(CONCAT(IFNULL(p.Per_Nom,''),' ',IFNULL(p.Per_Ape,''))) AS Asignado
+            TRIM(CONCAT(IFNULL(pr.Prs_Ape,''),' ',IFNULL(pr.Prs_Nom,''))) AS Asignado
      FROM aud_tickets tk
-     LEFT JOIN personal p ON p.Per_Cod = tk.Per_Cod_Asignado
+     LEFT JOIN personal pe ON pe.Per_Cod = tk.Per_Cod_Asignado
+     LEFT JOIN persona pr ON pr.Prs_Cod = pe.Prs_Cod
      WHERE IFNULL(tk.Tic_Est,'A') = 'A'
        AND IFNULL(tk.Tic_Estado,'') NOT IN ('Cerrado','Cancelado','Resuelto','Finalizado')
      ORDER BY tk.Tic_Cod DESC

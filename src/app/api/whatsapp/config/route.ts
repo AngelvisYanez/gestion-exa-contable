@@ -51,51 +51,66 @@ function effectiveApiKey(cfg: GestionWhatsappConfig, incoming?: string): string 
 }
 
 export async function GET(req: NextRequest) {
-  const auth = await requireAdmin(req);
-  if (auth.error) return auth.error;
-  const cfg = await getGestionWhatsappConfig(auth.session.dbDis);
-  return NextResponse.json({
-    success: true,
-    config: maskGestionWhatsappConfig(cfg),
-    defaults: {
-      apiUrl: DEFAULT_WAHA_URL,
-      webhookUrl: DEFAULT_BOT_WEBHOOK_URL,
-    },
-  });
+  try {
+    const auth = await requireAdmin(req);
+    if (auth.error) return auth.error;
+    const cfg = await getGestionWhatsappConfig(auth.session.dbDis);
+    return NextResponse.json({
+      success: true,
+      config: maskGestionWhatsappConfig(cfg),
+      defaults: {
+        apiUrl: DEFAULT_WAHA_URL,
+        webhookUrl: DEFAULT_BOT_WEBHOOK_URL,
+      },
+    });
+  } catch (err) {
+    return NextResponse.json(
+      { success: false, message: err instanceof Error ? err.message : "Error leyendo config WhatsApp" },
+      { status: 500 }
+    );
+  }
 }
 
 export async function PUT(req: NextRequest) {
-  const auth = await requireAdmin(req);
-  if (auth.error) return auth.error;
+  try {
+    const auth = await requireAdmin(req);
+    if (auth.error) return auth.error;
 
-  const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
-  if (!body) return deny("JSON inválido", 400);
+    const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
+    if (!body) return deny("JSON inválido", 400);
 
-  const current = await getGestionWhatsappConfig(auth.session.dbDis);
-  const mergedRaw = { ...current, ...body };
-  if (String(body.apiKey || "").trim() === "••••••••") {
-    mergedRaw.apiKey = current.apiKey;
+    const current = await getGestionWhatsappConfig(auth.session.dbDis);
+    const mergedRaw = { ...current, ...body };
+    if (String(body.apiKey || "").trim() === "••••••••") {
+      mergedRaw.apiKey = current.apiKey;
+    }
+    const next = parseGestionWhatsappConfig(mergedRaw);
+    const saved = await setGestionWhatsappConfig(auth.session.dbDis, next);
+
+    if (saved.habilitado && saved.botActivo) {
+      await wahaConfigureWebhook(
+        saved.apiUrl,
+        effectiveApiKey(saved),
+        saved.instancia,
+        true,
+        DEFAULT_BOT_WEBHOOK_URL
+      ).catch(() => {});
+    }
+
+    return NextResponse.json({
+      success: true,
+      config: maskGestionWhatsappConfig(saved),
+    });
+  } catch (err) {
+    return NextResponse.json(
+      { success: false, message: err instanceof Error ? err.message : "Error guardando config WhatsApp" },
+      { status: 500 }
+    );
   }
-  const next = parseGestionWhatsappConfig(mergedRaw);
-  const saved = await setGestionWhatsappConfig(auth.session.dbDis, next);
-
-  if (saved.habilitado && saved.botActivo) {
-    await wahaConfigureWebhook(
-      saved.apiUrl,
-      effectiveApiKey(saved),
-      saved.instancia,
-      true,
-      DEFAULT_BOT_WEBHOOK_URL
-    ).catch(() => {});
-  }
-
-  return NextResponse.json({
-    success: true,
-    config: maskGestionWhatsappConfig(saved),
-  });
 }
 
 export async function POST(req: NextRequest) {
+  try {
   const auth = await requireAdmin(req);
   if (auth.error) return auth.error;
 
@@ -200,4 +215,10 @@ export async function POST(req: NextRequest) {
   }
 
   return deny(`Acción no soportada: ${action}`, 400);
+  } catch (err) {
+    return NextResponse.json(
+      { success: false, message: err instanceof Error ? err.message : "Error en acción WhatsApp" },
+      { status: 500 }
+    );
+  }
 }
