@@ -2,7 +2,7 @@
 
 import dynamic from "next/dynamic";
 import Link from "next/link";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { ClipboardList, LayoutGrid, Loader2, Pencil, RefreshCw, Settings2, Ticket } from "lucide-react";
 import Topbar from "@/components/layout/Topbar";
 import { CustomizeWidgetsDialog } from "@/components/dashboard/customize-dialog";
@@ -53,27 +53,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { DevDashboard } from "@/components/dashboard/dev-dashboard";
 import { ExportarRendimiento } from "@/components/dashboard/exportar-rendimiento";
-import type { MonitoreoReporte } from "@/lib/reporte-monitoreo";
-import type {
-  ApoyoDev,
-  AvanceSinActividadMetric,
-  BacklogMetric,
-  BaseComparativaRow,
-  CargaJustaMetric,
-  CicloMetric,
-  ComparativaDev,
-  ComplejidadMetric,
-  CreadorEjecutorRow,
-  EsfuerzoDev,
-  HorarioAdherenciaRow,
-  HorasTareaRow,
-  ProcesoActivoRow,
-  PuntualidadMetric,
-  ReaperturaMetric,
-  StandbyMetric,
-  TareaAtrasada,
-  TeamDayPoint,
-} from "@/lib/dashboard";
+import type { DashboardMetrics } from "@/lib/dashboard";
 
 const DashboardGrid = dynamic(
   () => import("@/components/dashboard/dashboard-grid").then((m) => m.DashboardGrid),
@@ -87,58 +67,9 @@ const DashboardGrid = dynamic(
   }
 );
 
-type Metrics = {
-  monitoreo: MonitoreoReporte;
+type Metrics = DashboardMetrics & {
   db: string;
-  kpis: {
-    total: number;
-    completadas: number;
-    proceso: number;
-    pendientes: number;
-    atrasadas: number;
-    avance_promedio: number;
-    tasa_cumplimiento: number;
-  };
-  porEstado: Array<{ label: string; value: number; color: string }>;
-  porPrioridad: Array<{ label: string; value: number; color: string }>;
-  porPlazo: Array<{ label: string; value: number; color: string }>;
-  porAsignado: Array<{
-    Per_Cod: number;
-    Nombre: string;
-    total: number;
-    completadas: number;
-    proceso: number;
-    pendientes: number;
-    avance_promedio: number;
-    cumplimiento: number;
-  }>;
-  serieEquipo: TeamDayPoint[];
-  comparativa: ComparativaDev[];
-  apoyos: ApoyoDev[];
-  atrasadasList: TareaAtrasada[];
-  ciclo: CicloMetric;
-  puntualidad: PuntualidadMetric;
-  standby: StandbyMetric;
-  backlog: BacklogMetric;
-  creadorEjecutor: CreadorEjecutorRow[];
-  cargaJusta: CargaJustaMetric;
-  reapertura: ReaperturaMetric | null;
-  complejidad: ComplejidadMetric;
-  esfuerzo: EsfuerzoDev[];
-  horasTarea: HorasTareaRow[];
-  procesos: ProcesoActivoRow[];
-  horario: HorarioAdherenciaRow[];
-  avanceSinActividad: AvanceSinActividadMetric | null;
-  esfuerzoDisponible: boolean;
-  bases: BaseComparativaRow[];
-  desarrolladores: Array<{ Per_Cod: number; Nombre: string }>;
-  filtro: { perCod: number | null };
-  sinAsignar: number;
-  online: number | null;
-  ausente: number | null;
-  offline: number | null;
   ticketsNuevos: number | null;
-  rango: { desde: string; hasta: string; min: string; max: string };
 };
 
 export default function HomePage() {
@@ -149,10 +80,10 @@ export default function HomePage() {
   const [error, setError] = useState("");
   const [m, setM] = useState<Metrics | null>(null);
   const [rango, setRango] = useState<DateRangeValue>(() => diaDesdePreset("hoy"));
-  const [bounds, setBounds] = useState<{ min: string; max: string } | null>(null);
-  const [perCod, setPerCod] = useState<number | null>(null);
-  const [devs, setDevs] = useState<Array<{ Per_Cod: number; Nombre: string }>>([]);
-  const latestRequest = useRef(0);
+  const [seleccion, setSeleccion] = useState<{ db: string; codigo: number | null } | null>(null);
+  const [revision, setRevision] = useState(0);
+  const perCod = seleccion?.db === db ? seleccion.codigo : null;
+  const datosProyecto = m?.db === db ? m : null;
 
   const [editMode, setEditMode] = useState(false);
   const [customizeOpen, setCustomizeOpen] = useState(false);
@@ -161,56 +92,44 @@ export default function HomePage() {
   const isDev = user?.role === "developer";
   const isAtencion = user?.role === "atencion";
 
-  const load = useCallback(
-    async (override?: { rango?: DateRangeValue; perCod?: number | null }) => {
-      if (isDev || isAtencion || authLoading || !user) return;
-      const requestId = ++latestRequest.current;
-      setLoading(true);
-      setError("");
+  useEffect(() => {
+    if (authLoading || isDev || isAtencion || !user) return;
+    const request = new AbortController();
+    const { signal } = request;
+    setLoading(true);
+    setError("");
+    const qs = new URLSearchParams({
+      Ses_Dat_Dis: db, Emp_Cod: String(empCod), desde: rango.desde, hasta: rango.hasta,
+    });
+    if (perCod) qs.set("Per_Cod", String(perCod));
+    async function load() {
       try {
-        const hoy = hoyFecha();
-        const desde = override?.rango?.desde || rango.desde || hoy;
-        const hasta = override?.rango?.hasta || rango.hasta || hoy;
-        const filtroPer = override?.perCod !== undefined ? override.perCod : perCod;
-        const qs = new URLSearchParams({
-          Ses_Dat_Dis: db,
-          Emp_Cod: String(empCod),
-        });
-        if (desde) qs.set("desde", desde);
-        if (hasta) qs.set("hasta", hasta);
-        if (filtroPer && filtroPer > 0) qs.set("Per_Cod", String(filtroPer));
-        const res = await fetch(`/api/dashboard?${qs.toString()}`);
+        const res = await fetch(`/api/dashboard?${qs}`, { signal });
         const j = await res.json();
-        if (requestId !== latestRequest.current) return;
-        if (!j.success) throw new Error(j.message || "Error al cargar metricas");
-        setM(j as Metrics);
-        setPerCod(j.filtro.perCod);
-        if (Array.isArray(j.desarrolladores)) setDevs(j.desarrolladores);
-        if (j.rango) {
-          setBounds({ min: j.rango.min, max: j.rango.max });
-          // Keep the controls and exports on the effective period returned by the API.
-          setRango({ desde: j.rango.desde, hasta: j.rango.hasta });
+        if (signal.aborted) return;
+        if (!res.ok || !j.success) throw new Error(j.message || "Error al cargar las métricas");
+        const datos: Metrics = j;
+        if (datos.db !== db) throw new Error("El proyecto seleccionado no está disponible.");
+        setM(datos);
+        if (datos.filtro.perCod !== perCod) setSeleccion({ db, codigo: datos.filtro.perCod });
+        if (datos.rango.desde !== rango.desde || datos.rango.hasta !== rango.hasta) {
+          setRango({ desde: datos.rango.desde, hasta: datos.rango.hasta });
         }
       } catch (e) {
-        if (requestId === latestRequest.current) setError(e instanceof Error ? e.message : "Error");
+        if (!signal.aborted) setError(e instanceof Error ? e.message : "Error al cargar las métricas");
       } finally {
-        if (requestId === latestRequest.current) setLoading(false);
+        if (!signal.aborted) setLoading(false);
       }
-    },
-    [db, empCod, rango.desde, rango.hasta, perCod, isDev, isAtencion, authLoading, user]
-  );
-
-  useEffect(() => {
-    if (authLoading || isDev || !user) return;
+    }
     void load();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [db, empCod, isDev, authLoading, user]);
+    return () => request.abort();
+  }, [db, empCod, rango.desde, rango.hasta, perCod, isDev, isAtencion, authLoading, user, revision]);
 
   useEffect(() => {
     if (isDev || isAtencion || authLoading || !lastTaskEventAt) return;
-    const t = setTimeout(() => void load(), 500);
+    const t = setTimeout(() => setRevision((n) => n + 1), 500);
     return () => clearTimeout(t);
-  }, [lastTaskEventAt, load, isDev, isAtencion, authLoading]);
+  }, [lastTaskEventAt, isDev, isAtencion, authLoading]);
 
   if (authLoading) {
     return (
@@ -268,28 +187,16 @@ export default function HomePage() {
     );
   }
 
-  const applyRango = (next: DateRangeValue) => {
-    setRango(next);
-    if (next.desde && next.hasta) void load({ rango: next });
-  };
-
-  const applyDev = (next: number | null) => {
-    setPerCod(next);
-    void load({ perCod: next });
-  };
-
-  const resetMax = () => {
-    if (!bounds) return;
-    const next = { desde: bounds.min, hasta: bounds.max };
-    setRango(next);
-    void load({ rango: next });
-  };
-
   const k = m?.kpis;
-  const selectedDev = perCod ? devs.find((d) => d.Per_Cod === perCod) : null;
-  const exportReady = !!m && !loading && !error && m.db === db
-    && m.rango.desde === rango.desde && m.rango.hasta === rango.hasta
-    && m.filtro.perCod === perCod;
+  const bounds = datosProyecto?.rango;
+  const devs = datosProyecto?.desarrolladores ?? [];
+  const selectedDev = devs.find((d) => d.Per_Cod === perCod);
+  const datosCoinciden = !!datosProyecto
+    && datosProyecto.rango.desde === rango.desde && datosProyecto.rango.hasta === rango.hasta
+    && datosProyecto.filtro.perCod === perCod;
+  const exportReady = datosCoinciden && !loading && !error;
+  const avances = datosCoinciden ? m?.serieEquipo.reduce((total, dia) => total + dia.avances, 0) ?? 0 : 0;
+  const cierres = datosCoinciden ? m?.serieEquipo.reduce((total, dia) => total + dia.completadas, 0) ?? 0 : 0;
   const projectName = projects.find((p) => p.dbDis === db || p.id === db)?.name || db;
 
   const renderWidget = (id: string) => {
@@ -473,13 +380,11 @@ export default function HomePage() {
               Resumen operativo
             </h1>
             <p className="text-sm text-muted-foreground">
-              <span className="sm:hidden">KPIs, metricas y graficos</span>
-              <span className="hidden sm:inline">Widgets personalizables · KPIs, metricas y graficos</span>
-              {selectedDev ? ` · ${selectedDev.Nombre}` : ""}
+              {selectedDev?.Nombre || projectName}
             </p>
           </div>
           <div className="flex w-full flex-wrap gap-2 sm:w-auto">
-            <Button type="button" variant="secondary" className="h-10 flex-1 sm:flex-none" onClick={() => void load()} disabled={loading}>
+            <Button type="button" variant="secondary" className="h-10 flex-1 sm:flex-none" onClick={() => setRevision((n) => n + 1)} disabled={loading}>
               <RefreshCw className={loading ? "animate-spin" : ""} />
               Actualizar
             </Button>
@@ -502,23 +407,23 @@ export default function HomePage() {
 
         <div className="mb-4 flex flex-wrap items-center gap-3">
           <DateRangeFilter
-            variant="day-and-range"
-            value={
-              rango.desde && rango.hasta
-                ? rango
-                : diaDesdePreset("hoy", { min: bounds?.min, max: bounds?.max })
-            }
-            min={bounds?.min}
-            max={bounds?.max}
-            onChange={applyRango}
-            onResetMax={resetMax}
-            disabled={loading && !m}
+            value={rango}
+            max={hoyFecha()}
+            showPresets
+            onChange={setRango}
           />
+          {bounds && (
+            <Button type="button" variant="outline" size="sm"
+              aria-pressed={rango.desde === bounds.min && rango.hasta === bounds.max}
+              onClick={() => setRango({ desde: bounds.min, hasta: bounds.max })}>
+              Todo
+            </Button>
+          )}
           <DeveloperFilter
             value={perCod}
             options={devs}
-            onChange={applyDev}
-            disabled={loading && !m}
+            onChange={(codigo) => setSeleccion({ db, codigo })}
+            disabled={!datosProyecto}
           />
           <ExportarRendimiento
             metrics={m}
@@ -539,6 +444,14 @@ export default function HomePage() {
           </div>
         )}
 
+        {datosCoinciden && !error && (
+          <div className="mb-4 space-y-1 text-sm text-muted-foreground">
+            <p><strong className="text-foreground">Estado al {rango.hasta}</strong> · {avances} avances y {cierres} cierres registrados del {rango.desde} al {rango.hasta}.</p>
+            <p className="text-xs">Estado calculado con las fechas y avances disponibles. El desglose usa las asignaciones vigentes.</p>
+            {k?.total === 0 && avances === 0 && cierres === 0 && <p>Sin tareas ni actividad de tareas para este período.</p>}
+          </div>
+        )}
+
         {exportReady && m?.monitoreo?.telemetria_consultada
           && !m.monitoreo.desarrolladores.some((p) => p.registros > 0) && (
           <div className="mb-4 flex flex-wrap items-center gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-950">
@@ -549,14 +462,14 @@ export default function HomePage() {
                 : " No se dispone de un período con registros para esta selección en el proyecto."}
             </p>
             {m.monitoreo.rango_disponible && (
-              <Button type="button" variant="outline" size="sm" onClick={() => applyRango(m.monitoreo.rango_disponible!)}>
+              <Button type="button" variant="outline" size="sm" onClick={() => setRango(m.monitoreo.rango_disponible!)}>
                 Ver período con telemetría
               </Button>
             )}
           </div>
         )}
 
-        {ready && m && !error && (
+        {ready && datosCoinciden && !error && (
           <DashboardGrid
             role="manager"
             editMode={editMode}
@@ -564,6 +477,9 @@ export default function HomePage() {
             onPrefsChange={setPrefs}
             renderWidget={renderWidget}
           />
+        )}
+        {ready && (!datosCoinciden || error) && prefs.enabled.includes("accesos") && (
+          <div className="max-w-xs"><ManagerAccesosWidget ticketsNuevos={datosProyecto?.ticketsNuevos ?? null} /></div>
         )}
 
         <CustomizeWidgetsDialog
@@ -574,10 +490,10 @@ export default function HomePage() {
           onPrefsChange={setPrefs}
         />
 
-        {loading && (
-          <div className="fixed bottom-4 right-4 z-40 flex items-center gap-2 rounded-full bg-slate-900 px-4 py-2 text-xs font-semibold text-white shadow-lg">
+        {(loading || (!datosCoinciden && !error)) && (
+          <div role="status" className="fixed bottom-4 right-4 z-40 flex items-center gap-2 rounded-full bg-slate-900 px-4 py-2 text-xs font-semibold text-white shadow-lg">
             <Loader2 className="size-3.5 animate-spin" />
-            Cargando metricas...
+            Cargando métricas…
           </div>
         )}
       </main>

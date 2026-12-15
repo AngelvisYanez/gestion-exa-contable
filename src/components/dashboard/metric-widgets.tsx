@@ -16,6 +16,8 @@ import { Progress } from "@/components/ui/progress";
 import { EstadoBadge, PrioridadBadge, fmtDate } from "@/components/status-badges";
 import type { Tarea } from "@/components/dashboard/types";
 import { cn } from "@/lib/utils";
+import { useAuth } from "@/contexts/AuthContext";
+import { hasRolePermission } from "@/lib/auth/role-permissions";
 
 export type Slice = { label: string; value: number; color: string };
 
@@ -83,24 +85,26 @@ export function EquipoColaWidget({
   sinAsignar: number;
   ticketsNuevos: number | null;
 }) {
+  const { user } = useAuth();
   return (
     <div className="flex h-full min-h-0 flex-col gap-1.5 overflow-hidden">
+      <div className="text-xs font-semibold text-muted-foreground">Presencia en vivo</div>
       <div className="flex shrink-0 flex-wrap gap-1.5">
         <Badge variant="success">{online ?? "—"} online</Badge>
         <Badge variant="warning">{ausente ?? "—"} ausente</Badge>
         <Badge variant="muted">{offline ?? "—"} off</Badge>
       </div>
       <div className="min-h-0 flex-1 rounded-lg border border-border/60 bg-muted/30 px-2.5 py-2">
-        <div className="text-[10px] font-bold uppercase text-muted-foreground">Sin asignar</div>
+        <div className="text-[10px] font-bold uppercase text-muted-foreground">Sin asignar en el período</div>
         <div className="mt-0.5 text-xl font-bold tabular-nums leading-none">{sinAsignar}</div>
       </div>
-      <div className="min-h-0 flex-1 rounded-lg border border-amber-200 bg-amber-50/60 px-2.5 py-2">
-        <div className="text-[10px] font-bold uppercase text-amber-800">Tickets nuevos</div>
+      {hasRolePermission(user, "tickets.ver") && <div className="min-h-0 flex-1 rounded-lg border border-amber-200 bg-amber-50/60 px-2.5 py-2">
+        <div className="text-[10px] font-bold uppercase text-amber-800">Tickets nuevos en vivo</div>
         <div className="mt-0.5 text-xl font-bold tabular-nums leading-none text-amber-900">{ticketsNuevos ?? "—"}</div>
         <Link href="/tickets" className="mt-1 inline-flex text-[10px] font-bold text-amber-800 hover:underline">
           Ver bandeja →
         </Link>
-      </div>
+      </div>}
     </div>
   );
 }
@@ -161,36 +165,29 @@ export function AvancePersonaWidget({ rows }: { rows: AssigneeMetric[] }) {
   );
 }
 
-export function ManagerAccesosWidget({ ticketsNuevos }: { ticketsNuevos: number | null }) {
+function Acceso({ href, label, icon: Icon, badge }: {
+  href: string; label: string; icon: typeof ClipboardList; badge?: number | null;
+}) {
   return (
-    <div className="flex h-full min-h-0 flex-col justify-center gap-1.5 overflow-hidden">
-      <Button type="button" variant="outline" size="sm" className="h-9 w-full min-w-0 justify-start gap-2 px-2.5" asChild>
-        <Link href="/tareas" className="min-w-0">
-          <ClipboardList className="size-3.5 shrink-0" />
-          <span className="min-w-0 flex-1 truncate text-left">Ir a tareas</span>
-          <ArrowRight className="size-3.5 shrink-0 opacity-60" />
-        </Link>
-      </Button>
-      <Button type="button" variant="outline" size="sm" className="h-9 w-full min-w-0 justify-start gap-2 px-2.5" asChild>
-        <Link href="/tickets" className="min-w-0">
-          <Ticket className="size-3.5 shrink-0" />
-          <span className="min-w-0 flex-1 truncate text-left">Tickets</span>
-          {ticketsNuevos != null && ticketsNuevos > 0 && (
-            <Badge variant="danger" className="h-5 shrink-0 px-1.5 text-[10px]">
-              {ticketsNuevos}
-            </Badge>
-          )}
-          <ArrowRight className="size-3.5 shrink-0 opacity-60" />
-        </Link>
-      </Button>
-      <Button type="button" variant="outline" size="sm" className="h-9 w-full min-w-0 justify-start gap-2 px-2.5" asChild>
-        <Link href="/monitoreo" className="min-w-0">
-          <Users className="size-3.5 shrink-0" />
-          <span className="min-w-0 flex-1 truncate text-left">Monitoreo</span>
-          <ArrowRight className="size-3.5 shrink-0 opacity-60" />
-        </Link>
-      </Button>
-    </div>
+    <Button variant="outline" size="sm" className="h-auto min-h-10 w-full justify-start gap-2 whitespace-normal px-2.5 py-2" asChild>
+      <Link href={href}>
+        <Icon className="size-4 shrink-0" aria-hidden="true" />
+        <span className="min-w-0 flex-1 text-left">{label}</span>
+        {!!badge && <Badge variant="danger" className="shrink-0 px-1.5 text-[10px]" aria-label={`${badge} tickets nuevos en vivo`}>{badge}</Badge>}
+        <ArrowRight className="size-3.5 shrink-0 opacity-60" aria-hidden="true" />
+      </Link>
+    </Button>
+  );
+}
+
+export function ManagerAccesosWidget({ ticketsNuevos }: { ticketsNuevos: number | null }) {
+  const { user } = useAuth();
+  return (
+    <nav aria-label="Accesos rápidos" className="grid content-start gap-2">
+      {hasRolePermission(user, "tareas.ver") && <Acceso href="/tareas" label="Tareas" icon={ClipboardList} />}
+      {hasRolePermission(user, "tickets.ver") && <Acceso href="/tickets" label="Tickets" icon={Ticket} badge={ticketsNuevos} />}
+      {hasRolePermission(user, "monitoreo.ver") && <Acceso href="/monitoreo" label="Monitoreo" icon={Users} />}
+    </nav>
   );
 }
 
@@ -307,28 +304,18 @@ export function ColaPersonalWidget({
 }
 
 export function DevAccesosWidget({ onReporte }: { onReporte?: () => void }) {
+  const { user } = useAuth();
+  const puedeVerTareas = hasRolePermission(user, "mis_tareas.ver");
   return (
-    <div className="flex h-full min-h-0 flex-col justify-center gap-1.5 overflow-hidden">
-      <Button type="button" variant="outline" size="sm" className="h-9 w-full min-w-0 justify-start gap-2 px-2.5" asChild>
-        <Link href="/mis-tareas" className="min-w-0">
-          <ClipboardList className="size-3.5 shrink-0" />
-          <span className="min-w-0 flex-1 truncate text-left">Mis tareas</span>
-          <ArrowRight className="size-3.5 shrink-0 opacity-60" />
-        </Link>
-      </Button>
-      <Button type="button" variant="outline" size="sm" className="h-9 w-full min-w-0 justify-start gap-2 px-2.5" asChild>
-        <Link href="/tickets" className="min-w-0">
-          <Ticket className="size-3.5 shrink-0" />
-          <span className="min-w-0 flex-1 truncate text-left">Mis tickets</span>
-          <ArrowRight className="size-3.5 shrink-0 opacity-60" />
-        </Link>
-      </Button>
-      {onReporte && (
-        <Button type="button" variant="secondary" size="sm" className="h-9 w-full justify-start px-2.5" onClick={onReporte}>
+    <nav aria-label="Accesos rápidos" className="grid content-start gap-2">
+      {puedeVerTareas && <Acceso href="/mis-tareas" label="Mis tareas" icon={ClipboardList} />}
+      {hasRolePermission(user, "tickets.ver") && <Acceso href="/mis-tickets" label="Mis tickets" icon={Ticket} />}
+      {puedeVerTareas && onReporte && (
+        <Button type="button" variant="secondary" size="sm" className="min-h-10 w-full justify-start px-2.5" onClick={onReporte}>
           Generar reporte
         </Button>
       )}
-    </div>
+    </nav>
   );
 }
 

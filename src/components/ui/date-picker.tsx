@@ -5,7 +5,7 @@ import { Calendar as CalendarIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Calendar } from "@/components/ui/calendar";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { APP_LOCALE, fechaEnZona, startOfDayZona } from "@/lib/timezone";
+import { APP_LOCALE } from "@/lib/timezone";
 import { cn } from "@/lib/utils";
 
 type Props = {
@@ -24,7 +24,11 @@ type Props = {
 
 function parseYmd(ymd?: string): Date | undefined {
   if (!ymd || !/^\d{4}-\d{2}-\d{2}$/.test(ymd.slice(0, 10))) return undefined;
-  return startOfDayZona(ymd.slice(0, 10));
+  const [year, month, day] = ymd.slice(0, 10).split("-").map(Number);
+  const date = new Date(0);
+  date.setFullYear(year, month - 1, day);
+  date.setHours(0, 0, 0, 0);
+  return date;
 }
 
 function formatDisplay(ymd?: string) {
@@ -34,7 +38,6 @@ function formatDisplay(ymd?: string) {
     day: "2-digit",
     month: "short",
     year: "numeric",
-    timeZone: "America/Guayaquil",
   });
 }
 
@@ -88,7 +91,10 @@ export function DatePicker({
               if (allowClear) onChange("");
               return;
             }
-            onChange(fechaEnZona(day));
+            const year = String(day.getFullYear()).padStart(4, "0");
+            const month = String(day.getMonth() + 1).padStart(2, "0");
+            const date = String(day.getDate()).padStart(2, "0");
+            onChange(`${year}-${month}-${date}`);
             setOpen(false);
           }}
         />

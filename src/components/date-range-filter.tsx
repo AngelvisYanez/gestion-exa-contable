@@ -136,10 +136,10 @@ function detectDayPreset(value: DateRangeValue, hoy = hoyFecha()): DayPresetId |
 }
 
 const RANGE_PRESETS: Array<{ id: DateRangePresetId; label: string }> = [
-  { id: "ayer", label: "Ayer" },
   { id: "hoy", label: "Hoy" },
-  { id: "semana", label: "1 Semana" },
-  { id: "mes", label: "1 Mes" },
+  { id: "ayer", label: "Ayer" },
+  { id: "semana", label: "Últimos 7 días" },
+  { id: "mes", label: "Últimos 30 días" },
 ];
 
 const DAY_PRESETS: Array<{ id: DayPresetId; label: string }> = [
@@ -300,6 +300,7 @@ export function DateRangeFilter({
               key={p.id}
               type="button"
               disabled={disabled}
+              aria-pressed={activeRangePreset === p.id}
               onClick={() => onChange(rangoDesdePreset(p.id, { min, max, hoy }))}
               className={cn(
                 chip,

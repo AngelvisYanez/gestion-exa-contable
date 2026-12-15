@@ -270,13 +270,14 @@ export async function listTareas(dbDis: string, opts: {
   hasta?: string;
   plazo?: string;
   sinLimite?: boolean;
+  periodoDashboard?: { desde: string; corte: string; hoy: string };
 }) {
   const hasComplejidad = await ensureTareaComplejidadColumn(dbDis);
   const hasApoyo = await ensureTareaApoyoColumn(dbDis);
   const prisma = getPrisma(dbDis);
 
   // Raw SQL: Prisma falla con Bytes/charset raros en TEXT de EXA
-  const params: Array<string | number> = [];
+  const params: Array<string | number | Date> = [];
   const where: string[] = ["t.Tar_Est = 'A'"];
 
   if (opts.empCod && opts.empCod > 0) {
@@ -331,14 +332,41 @@ export async function listTareas(dbDis: string, opts: {
       where.push(`(${conFechas} AND t.Tar_Estado NOT IN ('${ESTADO_STANDBY}', '${ETIQUETA_STANDBY}') AND ${diff} > 6)`);
     }
   }
-  // Operativa en rango: solapa [desde, hasta] con el periodo de la tarea
-  if (opts.desde && /^\d{4}-\d{2}-\d{2}$/.test(opts.desde)) {
+  const periodo = opts.periodoDashboard;
+  const antesDelCorte = periodo ? "AND av.Ava_Fecha <= ?" : "";
+  const corteDt = periodo ? endOfDayZona(periodo.corte) : null;
+  const selectParams = corteDt ? [corteDt, corteDt, corteDt] : [];
+  if (periodo && corteDt) {
+    const { desde, corte, hoy } = periodo;
+    where.push(`(
+      t.Tar_Fecha_Culminacion BETWEEN ? AND ?
+      OR EXISTS (
+        SELECT 1 FROM aud_tareas_avances av
+        WHERE av.Tar_Cod = t.Tar_Cod AND av.Ava_Est = 'A' AND av.Ava_Fecha BETWEEN ? AND ?
+      )
+      OR (
+        (t.Tar_Fecha_Culminacion IS NULL OR t.Tar_Fecha_Culminacion >= ?)
+        AND (
+          t.Tar_Fecha_Inicio <= ?
+          OR (t.Tar_Fecha_Inicio IS NULL AND (
+            ? = ? OR EXISTS (
+              SELECT 1 FROM aud_tareas_avances av
+              WHERE av.Tar_Cod = t.Tar_Cod AND av.Ava_Est = 'A' AND av.Ava_Fecha <= ?
+            )
+          ))
+        )
+      )
+    )`);
+    params.push(desde, corte, startOfDayZona(desde), corteDt, desde, corte, corte, hoy, corteDt);
+  }
+  // Operativa en rango para el listado de tareas.
+  if (!periodo && opts.desde && /^\d{4}-\d{2}-\d{2}$/.test(opts.desde)) {
     where.push(
       "(t.Tar_Fecha_Fin IS NULL OR DATE(t.Tar_Fecha_Fin) >= ? OR (t.Tar_Fecha_Culminacion IS NOT NULL AND DATE(t.Tar_Fecha_Culminacion) >= ?))"
     );
     params.push(opts.desde, opts.desde);
   }
-  if (opts.hasta && /^\d{4}-\d{2}-\d{2}$/.test(opts.hasta)) {
+  if (!periodo && opts.hasta && /^\d{4}-\d{2}-\d{2}$/.test(opts.hasta)) {
     where.push("(t.Tar_Fecha_Inicio IS NULL OR DATE(t.Tar_Fecha_Inicio) <= ?)");
     params.push(opts.hasta);
   }
@@ -388,19 +416,19 @@ export async function listTareas(dbDis: string, opts: {
       (
         SELECT av.Ava_Porcentaje
         FROM aud_tareas_avances av
-        WHERE av.Tar_Cod = t.Tar_Cod AND av.Ava_Est = 'A'
+        WHERE av.Tar_Cod = t.Tar_Cod AND av.Ava_Est = 'A' ${antesDelCorte}
         ORDER BY av.Ava_Fecha DESC, av.Ava_Cod DESC
         LIMIT 1
       ) AS Ava_Porcentaje,
       (
         SELECT MAX(av.Ava_Fecha)
         FROM aud_tareas_avances av
-        WHERE av.Tar_Cod = t.Tar_Cod AND av.Ava_Est = 'A'
+        WHERE av.Tar_Cod = t.Tar_Cod AND av.Ava_Est = 'A' ${antesDelCorte}
       ) AS Ava_Ultima_Fecha,
       (
         SELECT COUNT(*)
         FROM aud_tareas_avances av
-        WHERE av.Tar_Cod = t.Tar_Cod AND av.Ava_Est = 'A'
+        WHERE av.Tar_Cod = t.Tar_Cod AND av.Ava_Est = 'A' ${antesDelCorte}
       ) AS Ava_Total
     FROM aud_tareas t
     WHERE ${where.join(" AND ")}
@@ -408,7 +436,7 @@ export async function listTareas(dbDis: string, opts: {
     ${opts.sinLimite ? "" : "LIMIT 300"}
   `;
 
-  const rows = await prisma.$queryRawUnsafe<Row[]>(sql, ...params);
+  const rows = await prisma.$queryRawUnsafe<Row[]>(sql, ...selectParams, ...params);
 
   const tarCodes = rows.map((r) => r.Tar_Cod);
   type AsigRow = { Tar_Cod: number; Per_Cod: number; Tas_Cod: number; Nombre: string | null };
@@ -471,7 +499,7 @@ export async function listTareas(dbDis: string, opts: {
       })),
     };
   });
-  await attachTicketsVinculados(list);
+  if (!periodo) await attachTicketsVinculados(list);
   return list;
 }
 export async function kpisTareas(
@@ -490,8 +518,10 @@ export async function kpisTareas(
   return resumirTareas(rows);
 }
 
-export function resumirTareas(rows: Pick<Awaited<ReturnType<typeof listTareas>>[number], "Ava_Porcentaje" | "Tar_Estado" | "Tar_Fecha_Fin">[]) {
-  const hoy = hoyFecha();
+export function resumirTareas(
+  rows: Pick<Awaited<ReturnType<typeof listTareas>>[number], "Ava_Porcentaje" | "Tar_Estado" | "Tar_Fecha_Fin">[],
+  corte = hoyFecha()
+) {
   let completadas = 0;
   let proceso = 0;
   let pendientes = 0;
@@ -505,8 +535,8 @@ export function resumirTareas(rows: Pick<Awaited<ReturnType<typeof listTareas>>[
     else if (pct > 0 || t.Tar_Estado === "En Proceso") proceso++;
     else pendientes++;
 
-    const fin = t.Tar_Fecha_Fin ? String(t.Tar_Fecha_Fin).slice(0, 10) : "";
-    if (t.Tar_Estado !== "Finalizada" && pct < 100 && fin && fin < hoy) atrasadas++;
+    const fin = toCalendarYmd(t.Tar_Fecha_Fin);
+    if (t.Tar_Estado !== "Finalizada" && pct < 100 && fin && fin < corte) atrasadas++;
   }
 
   const total = rows.length;

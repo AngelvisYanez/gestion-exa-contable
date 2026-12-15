@@ -1,7 +1,7 @@
 import { getPrisma, sanitizeDbDis } from "./db";
 import { tasksEmpCod } from "./empresa";
-import { getTareasDateBounds, listAsignables, listTareas, kpisTareas, resumirTareas } from "./tareas";
-import { hoyFecha, toCalendarYmd } from "./timezone";
+import { getTareasDateBounds, listAsignables, listTareas, resumirTareas } from "./tareas";
+import { endOfDayZona, fechaEnZona, hoyFecha, startOfDayZona, toCalendarYmd } from "./timezone";
 import { CATEGORIAS_PLAZO, plazoDesdeFechas, type CategoriaPlazo } from "./plazo-tarea";
 import { loadMonitoreoReporte, type MonitoreoReporte } from "./reporte-monitoreo";
 
@@ -270,7 +270,7 @@ export type BaseComparativaRow = {
 
 export type DashboardMetrics = {
   monitoreo: MonitoreoReporte;
-  kpis: Awaited<ReturnType<typeof kpisTareas>>;
+  kpis: ReturnType<typeof resumirTareas>;
   porEstado: ChartSlice[];
   porPrioridad: ChartSlice[];
   porPlazo: ChartSlice[];
@@ -354,9 +354,9 @@ function enumerateDays(desde: string, hasta: string): string[] {
   return out;
 }
 
-function shortLabel(dia: string) {
-  const [, m, d] = dia.split("-");
-  return `${Number(d)}/${Number(m)}`;
+function shortLabel(dia: string, incluirAnio: boolean) {
+  const [anio, m, d] = dia.split("-");
+  return `${Number(d)}/${Number(m)}${incluirAnio ? `/${anio}` : ""}`;
 }
 
 /** Dias de calendario entre dos fechas YYYY-MM-DD (minimo 1). */
@@ -390,7 +390,7 @@ function vaciaCategoria(): ComparativaCategoria {
  * Rendimiento por desarrollador y plazo de tarea (diaria/semanal/mensual).
  * El plazo se deduce de las fechas de cada tarea, no del filtro seleccionado.
  * `avances` y `culminadas` se cuentan dentro del rango del filtro; `total`,
- * `completadas` y `avance_promedio` reflejan el estado actual de las tareas.
+ * `completadas` y `avance_promedio` reflejan el estado al corte.
  */
 async function buildComparativa(
   dbDis: string,
@@ -402,11 +402,8 @@ async function buildComparativa(
   asignables: Array<{ Per_Cod: number; Nombre: string }>
 ): Promise<ComparativaDev[]> {
   const prisma = getPrisma(dbDis);
-  const dias = Math.max(1, Math.min(400, diasEntre(desde, hasta)));
-  const perFilter = perCod && perCod > 0 ? `AND EXISTS (
-           SELECT 1 FROM aud_tareas_asignadas a
-           WHERE a.Tar_Cod = t.Tar_Cod AND a.Tas_Est = 'A' AND a.Per_Cod = ?
-         )` : "";
+  const dias = diasEntre(desde, hasta);
+  const perFilter = perCod ? "AND a.Per_Cod = ?" : "";
 
   const plazoSql = `CASE
       WHEN t.Tar_Fecha_Inicio IS NULL OR t.Tar_Fecha_Fin IS NULL THEN 'Sin fechas'
@@ -417,7 +414,7 @@ async function buildComparativa(
 
   type PlazoAgg = { Per_Cod: number | bigint; plazo: string; avances?: bigint | number; culminadas?: bigint | number };
 
-  const avaParams: Array<string | number> = [emp, desde, hasta];
+  const avaParams: Array<string | number | Date> = [emp, startOfDayZona(desde), endOfDayZona(hasta)];
   const finParams: Array<string | number> = [emp, desde, hasta];
   if (perCod && perCod > 0) {
     avaParams.push(perCod);
@@ -426,26 +423,22 @@ async function buildComparativa(
 
   const [avaRows, finRows] = await Promise.all([
     prisma.$queryRawUnsafe<PlazoAgg[]>(
-      `SELECT a.Per_Cod, ${plazoSql} AS plazo, COUNT(*) AS avances
+      `SELECT a.Per_Cod, ${plazoSql} AS plazo, COUNT(DISTINCT av.Ava_Cod) AS avances
        FROM aud_tareas_avances av
        INNER JOIN aud_tareas t ON t.Tar_Cod = av.Tar_Cod AND t.Tar_Est = 'A' AND t.Emp_Cod = ?
        INNER JOIN aud_tareas_asignadas a ON a.Tar_Cod = t.Tar_Cod AND a.Tas_Est = 'A'
        WHERE av.Ava_Est = 'A'
-         AND DATE(av.Ava_Fecha) >= ?
-         AND DATE(av.Ava_Fecha) <= ?
+         AND av.Ava_Fecha BETWEEN ? AND ?
          ${perFilter}
        GROUP BY a.Per_Cod, plazo`,
       ...avaParams
     ),
     prisma.$queryRawUnsafe<PlazoAgg[]>(
-      `SELECT a.Per_Cod, ${plazoSql} AS plazo, COUNT(*) AS culminadas
+      `SELECT a.Per_Cod, ${plazoSql} AS plazo, COUNT(DISTINCT t.Tar_Cod) AS culminadas
        FROM aud_tareas t
        INNER JOIN aud_tareas_asignadas a ON a.Tar_Cod = t.Tar_Cod AND a.Tas_Est = 'A'
        WHERE t.Tar_Est = 'A' AND t.Emp_Cod = ?
-         AND t.Tar_Estado = 'Finalizada'
-         AND t.Tar_Fecha_Culminacion IS NOT NULL
-         AND DATE(t.Tar_Fecha_Culminacion) >= ?
-         AND DATE(t.Tar_Fecha_Culminacion) <= ?
+         AND t.Tar_Fecha_Culminacion BETWEEN ? AND ?
          ${perFilter}
        GROUP BY a.Per_Cod, plazo`,
       ...finParams
@@ -578,8 +571,34 @@ function plazoVacio<T>(vacio: () => T): Record<CategoriaPlazo, T> {
 
 type TareaFila = Awaited<ReturnType<typeof listTareas>>[number];
 
+export function tareaAlCorte<T extends Pick<TareaFila, "Tar_Estado" | "Tar_Fecha_Culminacion" | "Ava_Porcentaje" | "Asignados">>(
+  tarea: T, corte: string, hoy: string
+): T {
+  const fechaCierre = toCalendarYmd(tarea.Tar_Fecha_Culminacion);
+  const pct = Math.max(0, Math.min(100, tarea.Ava_Porcentaje || 0));
+  const cierreVisible = fechaCierre ? fechaCierre <= corte : corte === hoy && tarea.Tar_Estado === "Finalizada";
+  const finalizada = cierreVisible || pct === 100;
+  return {
+    ...tarea,
+    Tar_Estado: finalizada ? "Finalizada"
+      : pct > 0 || (corte === hoy && tarea.Tar_Estado === "En Proceso") ? "En Proceso" : "Pendiente",
+    Ava_Porcentaje: finalizada ? 100 : pct,
+    Tar_Fecha_Culminacion: cierreVisible ? tarea.Tar_Fecha_Culminacion : null,
+    Asignados: [...new Map(tarea.Asignados.map((a) => [a.Per_Cod, a])).values()],
+  };
+}
+
+async function cargarTareasAlCorte(db: string, emp: number, desde: string, corte: string, hoy: string, perCod: number | null) {
+  if (desde > corte) return [];
+  const tareas = await listTareas(db, {
+    empCod: emp, perCod: perCod ?? undefined, sinLimite: true,
+    periodoDashboard: { desde, corte, hoy },
+  });
+  return tareas.map((t) => tareaAlCorte(t, corte, hoy));
+}
+
 /** Metricas derivadas del estado actual de las tareas (sin consultas extra). */
-function buildTareasDerivadas(tareas: TareaFila[], desde: string, hasta: string, hoy: string) {
+function buildTareasDerivadas(tareas: TareaFila[], desde: string, corte: string, cerradasRango: number) {
   const atrasadasList: TareaAtrasada[] = [];
   const cicloValores: number[] = [];
   const cicloPorPlazo = plazoVacio(() => [] as number[]);
@@ -589,7 +608,6 @@ function buildTareasDerivadas(tareas: TareaFila[], desde: string, hasta: string,
   let puntualATiempo = 0;
   let desvioSuma = 0;
   let abiertas = 0;
-  let cerradasRango = 0;
   const creadorCreadas = new Map<number, number>();
   const complejidadMap = new Map<
     string,
@@ -613,7 +631,7 @@ function buildTareasDerivadas(tareas: TareaFila[], desde: string, hasta: string,
       t.Asignados.map((a) => a.Nombre).filter(Boolean).join(", ") || "Sin asignar";
 
     // Atrasadas: abiertas con fecha fin pasada.
-    if (!finalizada && finPlan && finPlan < hoy) {
+    if (!finalizada && finPlan && finPlan < corte) {
       atrasadasList.push({
         Tar_Cod: t.Tar_Cod,
         Tar_Titulo: t.Tar_Titulo,
@@ -621,14 +639,14 @@ function buildTareasDerivadas(tareas: TareaFila[], desde: string, hasta: string,
         Tar_Prioridad: t.Tar_Prioridad,
         plazo,
         Fecha_Fin: finPlan,
-        dias_retraso: diffDias(finPlan, hoy),
+        dias_retraso: diffDias(finPlan, corte),
         porcentaje: pct,
         asignados,
       });
     }
 
     // Ciclo: finalizadas con inicio y culminacion.
-    if (finalizada && inicio && finReal && finReal >= inicio) {
+    if (finalizada && inicio && finReal && finReal >= inicio && finReal >= desde && finReal <= corte) {
       const dias = diffDias(inicio, finReal);
       cicloValores.push(dias);
       cicloPorPlazo[plazo].push(dias);
@@ -645,7 +663,7 @@ function buildTareasDerivadas(tareas: TareaFila[], desde: string, hasta: string,
     }
 
     // Puntualidad: finalizadas con plan y fecha real.
-    if (finalizada && finPlan && finReal) {
+    if (finalizada && finPlan && finReal && finReal >= desde && finReal <= corte) {
       const desvio = diffDias(finPlan, finReal);
       desvioSuma += desvio;
       puntualMuestra++;
@@ -658,7 +676,7 @@ function buildTareasDerivadas(tareas: TareaFila[], desde: string, hasta: string,
 
     // Standby: abiertas sin fecha fin.
     if (!finalizada && !finPlan) {
-      const dias = inicio ? Math.max(0, diffDias(inicio, hoy)) : 0;
+      const dias = inicio ? Math.max(0, diffDias(inicio, corte)) : 0;
       standTareas.push({
         Tar_Cod: t.Tar_Cod,
         Tar_Titulo: t.Tar_Titulo,
@@ -669,13 +687,9 @@ function buildTareasDerivadas(tareas: TareaFila[], desde: string, hasta: string,
     }
 
     // Backlog / ritmo.
-    if (finalizada) {
-      if (finReal && finReal >= desde && finReal <= hasta) cerradasRango++;
-    } else {
-      abiertas++;
-    }
+    if (!finalizada) abiertas++;
 
-    if (!finalizada && finPlan && finPlan < hoy) {
+    if (!finalizada && finPlan && finPlan < corte) {
       const c = complejidadMap.get(complejidad) || {
         muestra: 0,
         sumaDias: 0,
@@ -687,9 +701,9 @@ function buildTareasDerivadas(tareas: TareaFila[], desde: string, hasta: string,
     }
   }
 
-  const diasRango = Math.max(1, diffDias(desde, hasta) + 1);
-  const ritmoDia = Math.round((cerradasRango / diasRango) * 100) / 100;
-  const etaDias = ritmoDia > 0 ? Math.ceil(abiertas / ritmoDia) : null;
+  const diasRango = diasEntre(desde, corte);
+  const ritmoDia = cerradasRango / diasRango;
+  const etaDias = cerradasRango > 0 ? Math.ceil((abiertas * diasRango) / cerradasRango) : null;
 
   const ciclo: CicloMetric = {
     muestra: cicloValores.length,
@@ -742,9 +756,9 @@ function buildTareasDerivadas(tareas: TareaFila[], desde: string, hasta: string,
     abiertas,
     cerradas_rango: cerradasRango,
     dias_rango: diasRango,
-    ritmo_dia: ritmoDia,
+    ritmo_dia: Math.round(ritmoDia * 100) / 100,
     eta_dias: etaDias,
-    eta_fecha: etaDias != null ? addDays(hoy, etaDias) : null,
+    eta_fecha: etaDias != null ? addDays(corte, etaDias) : null,
   };
 
   const complejidad: ComplejidadMetric = {
@@ -806,8 +820,11 @@ async function buildReapertura(
   perCod: number | null
 ): Promise<ReaperturaMetric | null> {
   const prisma = getPrisma(dbDis);
-  const perFilter = perCod && perCod > 0 ? "AND a.Per_Cod = ?" : "";
-  const params: Array<string | number> = [emp, desde, hasta];
+  const perFilter = perCod ? `AND EXISTS (
+    SELECT 1 FROM aud_tareas_asignadas a
+    WHERE a.Tar_Cod = t.Tar_Cod AND a.Tas_Est = 'A' AND a.Per_Cod = ?
+  )` : "";
+  const params: Array<string | number | Date> = [emp, startOfDayZona(desde), endOfDayZona(hasta)];
   if (perCod && perCod > 0) params.push(perCod);
   type Row = { retrocesos: bigint | number; tareas: bigint | number; avances_total: bigint | number };
   try {
@@ -828,7 +845,7 @@ async function buildReapertura(
          LIMIT 1
        )
        WHERE av.Ava_Est = 'A'
-         AND DATE(av.Ava_Fecha) >= ? AND DATE(av.Ava_Fecha) <= ?
+         AND av.Ava_Fecha BETWEEN ? AND ?
          ${perFilter}`,
       ...params
     );
@@ -854,7 +871,7 @@ function buildAvanceSinActividad(
 ): AvanceSinActividadMetric {
   const conAvance = tareas.filter(
     (t) => {
-      const fecha = ymdOf(t.Ava_Ultima_Fecha);
+      const fecha = t.Ava_Ultima_Fecha ? fechaEnZona(t.Ava_Ultima_Fecha) : "";
       const pct = t.Ava_Porcentaje || 0;
       return pct > 0 && pct < 100 && t.Tar_Estado !== "Finalizada" && fecha >= desde && fecha <= hasta;
     }
@@ -911,6 +928,8 @@ async function buildEsfuerzo(
   };
 
   try {
+    const inicio = startOfDayZona(desde);
+    const fin = endOfDayZona(hasta);
     type PerAgg = {
       Per_Cod: number;
       segundos: bigint | number | null;
@@ -931,11 +950,11 @@ async function buildEsfuerzo(
               SUM(Tel_Lineas_Estimadas) AS lineas,
               COUNT(*) AS registros
        FROM aud_dev_telemetria
-       WHERE DATE(Tel_Fecha_Hora) >= ? AND DATE(Tel_Fecha_Hora) <= ?
+       WHERE Tel_Fecha_Hora BETWEEN ? AND ?
          ${perFilter}
        GROUP BY Per_Cod`,
-      desde,
-      hasta,
+      inicio,
+      fin,
       ...perParam
     );
 
@@ -958,12 +977,12 @@ async function buildEsfuerzo(
       `SELECT Tar_Cod AS Tar_Cod, SUM(Tel_Segundos_Activos) AS segundos
        FROM aud_dev_telemetria
        WHERE Tar_Cod IS NOT NULL
-         AND DATE(Tel_Fecha_Hora) >= ? AND DATE(Tel_Fecha_Hora) <= ?
+         AND Tel_Fecha_Hora BETWEEN ? AND ?
          ${perFilter}
        GROUP BY Tar_Cod
        ORDER BY segundos DESC`,
-      desde,
-      hasta,
+      inicio,
+      fin,
       ...perParam
     );
     const horasTarea: HorasTareaRow[] = tarRows
@@ -992,13 +1011,13 @@ async function buildEsfuerzo(
               COUNT(*) AS registros,
               SUM(CASE WHEN Tel_Es_IDE = 1 THEN 1 ELSE 0 END) AS ides
        FROM aud_dev_telemetria
-       WHERE DATE(Tel_Fecha_Hora) >= ? AND DATE(Tel_Fecha_Hora) <= ?
+       WHERE Tel_Fecha_Hora BETWEEN ? AND ?
          ${perFilter}
        GROUP BY proceso
        ORDER BY registros DESC
        LIMIT 8`,
-      desde,
-      hasta,
+      inicio,
+      fin,
       ...perParam
     );
     const totalProc = perRows.reduce((s, r) => s + Number(r.registros), 0);
@@ -1033,12 +1052,12 @@ async function buildEsfuerzo(
 
     type TelHora = { Per_Cod: number; hora: string };
     const horasRows = await prisma.$queryRawUnsafe<TelHora[]>(
-      `SELECT Per_Cod AS Per_Cod, DATE_FORMAT(Tel_Fecha_Hora, '%H:%i') AS hora
+      `SELECT Per_Cod AS Per_Cod, DATE_FORMAT(DATE_SUB(Tel_Fecha_Hora, INTERVAL 5 HOUR), '%H:%i') AS hora
        FROM aud_dev_telemetria
-       WHERE DATE(Tel_Fecha_Hora) >= ? AND DATE(Tel_Fecha_Hora) <= ?
+       WHERE Tel_Fecha_Hora BETWEEN ? AND ?
          ${perFilter}`,
-      desde,
-      hasta,
+      inicio,
+      fin,
       ...perParam
     );
     const horarioAgg = new Map<number, { registros: number; dentro: number }>();
@@ -1091,8 +1110,9 @@ async function buildBases(
   dbActual: string,
   emp: number,
   desde: string,
-  hasta: string,
-  perCod: number | null,
+  corte: string,
+  hoy: string,
+  persona: { Per_Cod: number; Cedula: string } | undefined,
   actual: ReturnType<typeof resumirTareas>
 ): Promise<BaseComparativaRow[]> {
   const { allowedDatabases } = await import("./db");
@@ -1102,11 +1122,18 @@ async function buildBases(
   const lista = bases.length ? bases : [dbActual];
   const rows = await Promise.all(
     lista.map(async (base): Promise<BaseComparativaRow> => {
-      const kpi = base === dbActual ? actual : await kpisTareas(base, emp, {
-        desde,
-        hasta,
-        perCod: perCod || undefined,
-      }).catch(() => null);
+      let kpi: ReturnType<typeof resumirTareas> | null = actual;
+      if (base !== dbActual) {
+        try {
+          const cedula = persona?.Cedula.trim();
+          const per = cedula ? (await listAsignables(base)).find((a) => a.Cedula.trim() === cedula) : undefined;
+          kpi = persona && !per ? null : resumirTareas(
+            await cargarTareasAlCorte(base, emp, desde, corte, hoy, per?.Per_Cod ?? null), corte
+          );
+        } catch {
+          kpi = null;
+        }
+      }
       return {
         base,
         label: BASE_LABELS[base] || base,
@@ -1164,7 +1191,7 @@ async function buildSerieEquipo(
 
   type PlazoDiaAgg = { dia: Date | string; plazo: string; avances?: bigint | number; completadas?: bigint | number };
 
-  const avaPlazoParams: Array<string | number> = [emp, serieDesde, serieHasta];
+  const avaPlazoParams: Array<string | number | Date> = [emp, startOfDayZona(serieDesde), endOfDayZona(serieHasta)];
   const finPlazoParams: Array<string | number> = [emp, serieDesde, serieHasta];
   if (perCod && perCod > 0) {
     avaPlazoParams.push(perCod);
@@ -1180,8 +1207,7 @@ async function buildSerieEquipo(
   };
   type FinAgg = { dia: Date | string; completadas: bigint | number };
 
-  // Comparar por DATE(...) con strings YYYY-MM-DD (Prisma falla con Date invalid/null).
-  const avaParams: Array<string | number> = [emp, serieDesde, serieHasta];
+  const avaParams: Array<string | number | Date> = [emp, startOfDayZona(serieDesde), endOfDayZona(serieHasta)];
   const finParams: Array<string | number> = [emp, serieDesde, serieHasta];
   if (perCod && perCod > 0) {
     avaParams.push(perCod);
@@ -1197,7 +1223,7 @@ async function buildSerieEquipo(
               COUNT(*) AS tareas,
               MAX(a.autores) AS autores
        FROM (
-         SELECT DATE_FORMAT(av.Ava_Fecha, '%Y-%m-%d') AS dia,
+         SELECT DATE_FORMAT(DATE_SUB(av.Ava_Fecha, INTERVAL 5 HOUR), '%Y-%m-%d') AS dia,
                 av.Tar_Cod,
                 COUNT(*) AS avances_tar,
                 SUBSTRING_INDEX(
@@ -1208,21 +1234,19 @@ async function buildSerieEquipo(
          FROM aud_tareas_avances av
          INNER JOIN aud_tareas t ON t.Tar_Cod = av.Tar_Cod AND t.Tar_Est = 'A' AND t.Emp_Cod = ?
          WHERE av.Ava_Est = 'A'
-           AND DATE(av.Ava_Fecha) >= ?
-           AND DATE(av.Ava_Fecha) <= ?
+           AND av.Ava_Fecha BETWEEN ? AND ?
            ${perFilter}
-         GROUP BY DATE_FORMAT(av.Ava_Fecha, '%Y-%m-%d'), av.Tar_Cod
+         GROUP BY dia, av.Tar_Cod
        ) p
        INNER JOIN (
-         SELECT DATE_FORMAT(av.Ava_Fecha, '%Y-%m-%d') AS dia,
+         SELECT DATE_FORMAT(DATE_SUB(av.Ava_Fecha, INTERVAL 5 HOUR), '%Y-%m-%d') AS dia,
                 COUNT(DISTINCT av.Usu_Cod) AS autores
          FROM aud_tareas_avances av
          INNER JOIN aud_tareas t ON t.Tar_Cod = av.Tar_Cod AND t.Tar_Est = 'A' AND t.Emp_Cod = ?
          WHERE av.Ava_Est = 'A'
-           AND DATE(av.Ava_Fecha) >= ?
-           AND DATE(av.Ava_Fecha) <= ?
+           AND av.Ava_Fecha BETWEEN ? AND ?
            ${perFilter}
-         GROUP BY DATE_FORMAT(av.Ava_Fecha, '%Y-%m-%d')
+         GROUP BY dia
        ) a ON a.dia = p.dia
        GROUP BY p.dia
        ORDER BY p.dia ASC`,
@@ -1234,22 +1258,18 @@ async function buildSerieEquipo(
               COUNT(*) AS completadas
        FROM aud_tareas t
        WHERE t.Tar_Est = 'A' AND t.Emp_Cod = ?
-         AND t.Tar_Estado = 'Finalizada'
-         AND t.Tar_Fecha_Culminacion IS NOT NULL
-         AND DATE(t.Tar_Fecha_Culminacion) >= ?
-         AND DATE(t.Tar_Fecha_Culminacion) <= ?
+         AND t.Tar_Fecha_Culminacion BETWEEN ? AND ?
          ${perFilter}
        GROUP BY DATE_FORMAT(t.Tar_Fecha_Culminacion, '%Y-%m-%d')
        ORDER BY dia ASC`,
       ...finParams
     ),
     prisma.$queryRawUnsafe<PlazoDiaAgg[]>(
-      `SELECT DATE_FORMAT(av.Ava_Fecha, '%Y-%m-%d') AS dia, ${plazoSql} AS plazo, COUNT(*) AS avances
+      `SELECT DATE_FORMAT(DATE_SUB(av.Ava_Fecha, INTERVAL 5 HOUR), '%Y-%m-%d') AS dia, ${plazoSql} AS plazo, COUNT(*) AS avances
        FROM aud_tareas_avances av
        INNER JOIN aud_tareas t ON t.Tar_Cod = av.Tar_Cod AND t.Tar_Est = 'A' AND t.Emp_Cod = ?
        WHERE av.Ava_Est = 'A'
-         AND DATE(av.Ava_Fecha) >= ?
-         AND DATE(av.Ava_Fecha) <= ?
+         AND av.Ava_Fecha BETWEEN ? AND ?
          ${perFilter}
        GROUP BY dia, plazo`,
       ...avaPlazoParams
@@ -1258,10 +1278,7 @@ async function buildSerieEquipo(
       `SELECT DATE_FORMAT(t.Tar_Fecha_Culminacion, '%Y-%m-%d') AS dia, ${plazoSql} AS plazo, COUNT(*) AS completadas
        FROM aud_tareas t
        WHERE t.Tar_Est = 'A' AND t.Emp_Cod = ?
-         AND t.Tar_Estado = 'Finalizada'
-         AND t.Tar_Fecha_Culminacion IS NOT NULL
-         AND DATE(t.Tar_Fecha_Culminacion) >= ?
-         AND DATE(t.Tar_Fecha_Culminacion) <= ?
+         AND t.Tar_Fecha_Culminacion BETWEEN ? AND ?
          ${perFilter}
        GROUP BY dia, plazo`,
       ...finPlazoParams
@@ -1311,11 +1328,12 @@ async function buildSerieEquipo(
     completadasPlazo.set(dia, acc);
   }
 
+  const incluyeAnio = serieDesde.slice(0, 4) !== serieHasta.slice(0, 4);
   return enumerateDays(serieDesde, serieHasta).map((dia) => {
     const row = byDia.get(dia);
     return {
       dia,
-      label: shortLabel(dia),
+      label: shortLabel(dia, incluyeAnio),
       avances: row?.avances ?? 0,
       avance_promedio: row?.avance_promedio ?? 0,
       tareas: row?.tareas ?? 0,
@@ -1334,14 +1352,29 @@ export async function getDashboardMetrics(
 ): Promise<DashboardMetrics> {
   const db = sanitizeDbDis(dbDis);
   const emp = empCod && empCod > 0 ? empCod : tasksEmpCod();
-  const bounds = await getTareasDateBounds(db, emp);
+  const prisma = getPrisma(db);
+  const [bounds, [evidencia]] = await Promise.all([
+    getTareasDateBounds(db, emp),
+    prisma.$queryRawUnsafe<Array<{ desde: string | null }>>(
+      `SELECT MIN(dia) AS desde FROM (
+         SELECT DATE_FORMAT(MIN(t.Tar_Fecha_Culminacion), '%Y-%m-%d') AS dia
+         FROM aud_tareas t WHERE t.Tar_Est = 'A' AND t.Emp_Cod = ?
+         UNION ALL
+         SELECT DATE_FORMAT(DATE_SUB(MIN(av.Ava_Fecha), INTERVAL 5 HOUR), '%Y-%m-%d') AS dia
+         FROM aud_tareas_avances av
+         JOIN aud_tareas t ON t.Tar_Cod = av.Tar_Cod AND t.Tar_Est = 'A' AND t.Emp_Cod = ?
+         WHERE av.Ava_Est = 'A'
+       ) AS fechas`, emp, emp
+    ),
+  ]);
   const hoy = hoyFecha();
-  const min = asYmd(bounds.min, hoy);
-  const max = asYmd(bounds.max, hoy);
-  let desde = asYmd(rangoOpts?.desde, hoy);
-  const hasta = asYmd(rangoOpts?.hasta, hoy);
-  if (desde > hasta) desde = hasta;
-  const rango = { desde, hasta, min, max };
+  const min = [asYmd(bounds.min, hoy), asYmd(evidencia?.desde, hoy), hoy].sort()[0];
+  const [desde, hasta] = [rangoOpts?.desde, rangoOpts?.hasta]
+    .map((valor) => asYmd(valor, hoy))
+    .map((fecha) => fecha > hoy ? hoy : fecha)
+    .sort();
+  const rango = { desde, hasta, min, max: hoy };
+  const corte = hasta;
 
   const asignables = await listAsignables(db);
   const rawPer = rangoOpts?.perCod != null ? Number(rangoOpts.perCod) : 0;
@@ -1349,14 +1382,15 @@ export async function getDashboardMetrics(
     rawPer > 0 && asignables.some((a) => a.Per_Cod === rawPer) ? rawPer : null;
 
   const [tareas, serieEquipo] = await Promise.all([
-    listTareas(db, { empCod: emp, desde, hasta, perCod: perCod || undefined, sinLimite: true }),
+    cargarTareasAlCorte(db, emp, desde, corte, hoy, perCod),
     buildSerieEquipo(db, emp, desde, hasta, perCod),
   ]);
 
-  const kpis = resumirTareas(tareas);
+  const kpis = resumirTareas(tareas, corte);
   const comparativa = await buildComparativa(db, emp, tareas, desde, hasta, perCod, asignables);
 
-  const derivadas = buildTareasDerivadas(tareas, desde, hasta, hoy);
+  const cerradasRango = serieEquipo.reduce((total, dia) => total + dia.completadas, 0);
+  const derivadas = buildTareasDerivadas(tareas, desde, corte, cerradasRango);
   const reapertura = await buildReapertura(db, emp, desde, hasta, perCod);
 
   const estadoMap = new Map<string, number>();
@@ -1365,13 +1399,11 @@ export async function getDashboardMetrics(
   const byPer = new Map<number, AssigneeMetric>();
   let sinAsignar = 0;
 
-  const pool = perCod
-    ? asignables.filter((a) => a.Per_Cod === perCod)
-    : asignables;
+  const pool = asignables.filter((a) => !perCod || a.Per_Cod === perCod)
+    .map(({ Per_Cod, Nombre }) => ({ Per_Cod, Nombre }));
   const monitoreo = await loadMonitoreoReporte(getPrisma(db), pool, desde, hasta);
   if (monitoreo.rango_disponible) {
     rango.min = rango.min < monitoreo.rango_disponible.desde ? rango.min : monitoreo.rango_disponible.desde;
-    rango.max = rango.max > monitoreo.rango_disponible.hasta ? rango.max : monitoreo.rango_disponible.hasta;
   }
 
   for (const a of pool) {
@@ -1436,7 +1468,7 @@ export async function getDashboardMetrics(
     .map((r) => ({
       ...r,
       avance_promedio: r.total ? Math.round(r.avance_promedio / r.total) : 0,
-      cumplimiento: r.total ? Math.round((r.completadas / r.total) * 100) : 0,
+      cumplimiento: r.total ? Math.round((r.completadas / r.total) * 1000) / 10 : 0,
     }))
     .sort((a, b) => b.total - a.total);
 
@@ -1553,6 +1585,6 @@ export async function getDashboardMetrics(
     horario: esfuerzoData.horario,
     avanceSinActividad,
     esfuerzoDisponible: esfuerzoData.disponible,
-    bases: await buildBases(db, emp, desde, hasta, perCod, kpis),
+    bases: await buildBases(db, emp, desde, corte, hoy, asignables.find((a) => a.Per_Cod === perCod), kpis),
   };
 }

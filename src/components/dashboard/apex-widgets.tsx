@@ -40,11 +40,11 @@ export function RendimientoOndaWidget({ serie }: { serie: TeamDayPoint[] }) {
         </span>
         <span className="inline-flex items-center gap-1">
           <span className="size-2 rounded-full bg-emerald-600" />
-          <strong className="text-emerald-700">{totalHechas}</strong> completadas
+          <strong className="text-emerald-700">{totalHechas}</strong> cierres
         </span>
         <span className="inline-flex items-center gap-1">
           <span className="size-2 rounded-full bg-red-700" />
-          avance % (ultimo del dia)
+          avance promedio del día
         </span>
         <span className="text-muted-foreground/80">
           {diasConDatos ? `${diasConDatos} dia(s) con actividad` : "sin actividad en el rango"}

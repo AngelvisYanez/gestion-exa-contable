@@ -94,7 +94,7 @@ export const MANAGER_CATALOG: WidgetMeta[] = [
   },
   {
     id: "accesos",
-    title: "Accesos rapidos",
+    title: "Accesos rápidos",
     description: "Atajos a tareas y tickets",
     defaultLayout: { i: "accesos", x: 9, y: 4, w: 3, h: 6, minW: 3, minH: 4 },
   },
@@ -325,7 +325,7 @@ export const DEV_CATALOG: WidgetMeta[] = [
   },
   {
     id: "accesos",
-    title: "Accesos rapidos",
+    title: "Accesos rápidos",
     description: "Ir a Mis tareas y reporte",
     defaultLayout: { i: "accesos", x: 0, y: 41, w: 6, h: 6, minW: 3, minH: 3 },
   },

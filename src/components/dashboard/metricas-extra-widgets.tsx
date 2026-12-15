@@ -236,7 +236,7 @@ export function CreadorEjecutorWidget({ rows }: { rows: CreadorEjecutorRow[] }) 
   return (
     <div className="flex h-full min-h-0 flex-col gap-1.5 overflow-hidden">
       <p className="shrink-0 text-[10px] text-muted-foreground">
-        Tareas creadas y asignadas por persona con ficha activa
+        Tareas del período agrupadas por creador y por responsable
       </p>
       <div className="min-h-0 flex-1 space-y-1 overflow-y-auto pr-0.5">
         {visible.map((r) => (
@@ -563,7 +563,7 @@ export function BasesWidget({ rows }: { rows: BaseComparativaRow[] }) {
                 style={{ width: `${Math.round((r.total / maxTotal) * 100)}%` }}
               />
             </div>
-            <div className="mt-1.5 flex flex-wrap gap-x-3 gap-y-0.5 text-[10px] text-muted-foreground">
+            <div hidden={!r.disponible} className="mt-1.5 flex flex-wrap gap-x-3 gap-y-0.5 text-[10px] text-muted-foreground">
               <span className="text-emerald-600">{r.completadas} ok</span>
               <span className="text-sky-600">{r.proceso} proc</span>
               <span>{r.pendientes} pend</span>

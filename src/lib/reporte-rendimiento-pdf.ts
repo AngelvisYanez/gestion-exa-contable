@@ -116,7 +116,7 @@ export async function buildRendimientoPdf(reporte: ReporteRendimiento, assets: R
   const table = (kind: "personas" | "diario", rows: string[][]) => {
     const people = kind === "personas";
     const headers = people ? ["Persona", "Total", "Finalizadas", "En proceso", "Pendientes", "Avance %", "Cumplimiento %"]
-      : ["Fecha", "Avances", "Finalizadas", "Avance promedio %"];
+      : ["Fecha", "Avances", "Cierres", "Avance promedio %"];
     const widths = people ? [157, 47, 60, 58, 60, 58, CONTENT - 440] : [155, 100, 110, CONTENT - 365];
     const drawHeader = () => {
       page.drawRectangle({ x: MARGIN, y: y - 34, width: CONTENT, height: 34, color: colors.surface });
@@ -244,7 +244,7 @@ export async function buildRendimientoPdf(reporte: ReporteRendimiento, assets: R
   scopeRows.forEach((row, i) => text(row, MARGIN + 21, y - 9 - i * 12, 8.5, false, colors.muted));
   y -= scopeRows.length * 12 + 15;
 
-  heading("Indicadores del per\u00edodo", "tasks", 198);
+  heading(`Estado al ${reporte.hasta}`, "tasks", 198);
   const k = reporte.kpis;
   const metrics: Array<{ label: string; value: string; color: Color; pale: Color; glyph: Icon; percent?: number }> = [
     { label: "TAREAS TOTALES", value: String(k.total), color: colors.sky, pale: colors.skyPale, glyph: "tasks" },
@@ -274,6 +274,7 @@ export async function buildRendimientoPdf(reporte: ReporteRendimiento, assets: R
   }
   y -= 7;
   if (!k.total) note("Sin tareas para los filtros seleccionados.");
+  note(`${reporte.actividad.avances} avances y ${reporte.actividad.cierres} cierres registrados en el período. ${reporte.sinAsignar} tareas sin asignar.`);
   heading("Desglose por persona", "users", 132);
   if (reporte.personas.length) {
     table("personas", reporte.personas.map((p) => [p.Nombre, String(p.total), String(p.completadas), String(p.proceso), String(p.pendientes), String(p.avance_promedio), String(p.cumplimiento), String(p.Per_Cod)]));
@@ -288,8 +289,8 @@ export async function buildRendimientoPdf(reporte: ReporteRendimiento, assets: R
       const top = y, height = 192;
       box(MARGIN, top, CONTENT, height, colors.white, 10, colors.line);
       const legends = [
-        { label: `${points.reduce((s, p) => s + p.avances, 0)} avances`, color: colors.sky },
-        { label: `${points.reduce((s, p) => s + p.completadas, 0)} finalizadas`, color: colors.green },
+        { label: `${reporte.actividad.avances} avances`, color: colors.sky },
+        { label: `${reporte.actividad.cierres} cierres`, color: colors.green },
         { label: "Avance promedio (%)", color: colors.red },
       ];
       legends.forEach((s, i) => {
@@ -313,8 +314,11 @@ export async function buildRendimientoPdf(reporte: ReporteRendimiento, assets: R
           page.drawSvgPath(area, { x: chartX, y: chartY + chartH, color: colors.sky, opacity: 0.06 });
         }
         coords.forEach((p, i) => {
-          if (i) page.drawLine({ start: coords[i - 1], end: p, thickness: s.key === "avance_promedio" ? 1.3 : 1.7, color: s.color, dashArray: s.key === "avance_promedio" ? [3, 2] : undefined });
-          if (points.length <= 14) page.drawCircle({ x: p.x, y: p.y, size: 2, color: colors.white, borderColor: s.color, borderWidth: 1 });
+          const conDato = s.key !== "avance_promedio" || points[i].avances > 0;
+          if (i && conDato && (s.key !== "avance_promedio" || points[i - 1].avances > 0)) {
+            page.drawLine({ start: coords[i - 1], end: p, thickness: s.key === "avance_promedio" ? 1.3 : 1.7, color: s.color, dashArray: s.key === "avance_promedio" ? [3, 2] : undefined });
+          }
+          if (conDato && points.length <= 14) page.drawCircle({ x: p.x, y: p.y, size: 2, color: colors.white, borderColor: s.color, borderWidth: 1 });
         });
       });
       const indexes = Array.from(new Set([0, Math.round((points.length - 1) / 3), Math.round((points.length - 1) * 2 / 3), points.length - 1]));
@@ -328,9 +332,9 @@ export async function buildRendimientoPdf(reporte: ReporteRendimiento, assets: R
     ensure(92);
     text("DETALLE DIARIO", MARGIN, y - 5, 8, true, colors.muted);
     y -= 18;
-    table("diario", points.map((p) => [p.dia, String(p.avances), String(p.completadas), String(p.avance_promedio)]));
+    table("diario", points.map((p) => [p.dia, String(p.avances), String(p.completadas), p.avances ? String(p.avance_promedio) : "—"]));
   }
-  paragraph("Cumplimiento: porcentaje de tareas finalizadas. Los indicadores conservan los c\u00e1lculos y filtros de Gesti\u00f3n; no reconstruyen el estado hist\u00f3rico de las tareas.");
+  paragraph("El cumplimiento mide el porcentaje de tareas finalizadas al corte. El estado se calcula con las fechas y avances disponibles. El desglose usa las asignaciones vigentes.");
 
   newPage();
   heading("Monitoreo y telemetría del equipo", "activity", 180);

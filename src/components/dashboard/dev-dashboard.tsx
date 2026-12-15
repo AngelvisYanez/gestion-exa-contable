@@ -329,6 +329,9 @@ export function DevDashboard({ userName }: { userName?: string }) {
           renderWidget={renderWidget}
         />
       )}
+      {ready && (!kpis || error) && prefs.enabled.includes("accesos") && (
+        <div className="max-w-xs"><DevAccesosWidget onReporte={() => setReporteOpen(true)} /></div>
+      )}
 
       <CustomizeWidgetsDialog
         role="developer"

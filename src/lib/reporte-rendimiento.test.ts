@@ -9,9 +9,33 @@ import {
 } from "./reporte-rendimiento";
 import { buildRendimientoPdf } from "./reporte-rendimiento-pdf";
 import { buildMonitoreoReporte } from "./reporte-monitoreo";
+import { tareaAlCorte } from "./dashboard";
+import { resumirTareas } from "./tareas";
 
 const generated = new Date("2026-10-29T15:30:00.000Z");
 const project = { db: "exa", nombre: "EXA" };
+
+test("el cierre posterior no afecta el corte previo y cada persona cuenta una vez", () => {
+  const compartida = {
+    Tar_Estado: "Finalizada", Tar_Fecha_Culminacion: new Date("2026-08-12"), Ava_Porcentaje: 40,
+    Tar_Fecha_Fin: new Date("2026-08-07"),
+    Asignados: [
+      { Per_Cod: 10, Nombre: "Ana", Tas_Cod: 1 },
+      { Per_Cod: 10, Nombre: "Ana", Tas_Cod: 2 },
+      { Per_Cod: 20, Nombre: "Luis", Tas_Cod: 3 },
+    ],
+  };
+  const vencida = { ...compartida, Tar_Estado: "Pendiente", Tar_Fecha_Culminacion: null, Ava_Porcentaje: 0, Asignados: [] };
+  const previas = [compartida, vencida].map((tarea) => tareaAlCorte(tarea, "2026-08-10", "2026-08-20"));
+  assert.deepEqual(previas[0].Asignados.map((a) => a.Per_Cod), [10, 20]);
+  assert.equal(previas[0].Tar_Fecha_Culminacion, null);
+  assert.deepEqual(resumirTareas(previas, "2026-08-10"), {
+    total: 2, completadas: 0, proceso: 1, pendientes: 1, atrasadas: 2, avance_promedio: 20, tasa_cumplimiento: 0,
+  });
+  const cerrada = tareaAlCorte(compartida, "2026-08-12", "2026-08-20");
+  assert.equal(cerrada.Ava_Porcentaje, 100);
+  assert.equal(resumirTareas([cerrada], "2026-08-12").completadas, 1);
+});
 
 function fuente(personas = 2, dias = 7): FuenteRendimiento {
   const porAsignado = Array.from({ length: personas }, (_, i) => ({
@@ -25,6 +49,7 @@ function fuente(personas = 2, dias = 7): FuenteRendimiento {
   return {
     kpis: { total: personas * 5, completadas: personas * 2, proceso: personas * 2,
       pendientes: personas, atrasadas: 0, avance_promedio: personas ? 65 : 0, tasa_cumplimiento: personas ? 40 : 0 },
+    sinAsignar: 0,
     porAsignado, serieEquipo, desarrolladores: porAsignado.map(({ Per_Cod, Nombre }) => ({ Per_Cod, Nombre })),
     monitoreo: buildMonitoreoReporte({ personas: porAsignado, desde: "2026-08-01", hasta: serieEquipo.at(-1)?.dia || "2026-08-01",
       telemetria: porAsignado.slice(0, 2).flatMap((p) => serieEquipo.slice(0, 7).map((d) => ({
@@ -87,16 +112,35 @@ test("el CSV neutraliza fórmulas incluso con espacios o controles iniciales", (
   }
 });
 
-test("sin personas el CSV conserva los encabezados sin inventar filas", () => {
+test("sin personas ni días el CSV conserva el resumen de la selección", () => {
   const csv = buildRendimientoCsv(buildReporteRendimiento(fuente(0, 0), project, generated));
-  assert.equal(csv.split("\r\n").length, 2);
+  const [, resumen, fin] = csv.split("\r\n");
+  assert.ok(resumen.includes(';"Equipo";0;0;0;0;0;0;'));
+  assert.ok(resumen.endsWith(';"Resumen";"";0;0;0;0;"";""'));
+  assert.equal(fin, "");
+});
+
+test("el CSV exporta el total del dashboard y todas las fechas, con cierres conciliados", () => {
+  const source = fuente(0, 405);
+  source.sinAsignar = 2;
+  source.kpis = { total: 2, completadas: 1, proceso: 1, pendientes: 0, atrasadas: 1, avance_promedio: 75, tasa_cumplimiento: 50 };
+  const report = buildReporteRendimiento(source, project, generated);
+  const csv = buildRendimientoCsv(report);
+  const [header, resumen, ...dias] = csv.trimEnd().split("\r\n");
+  const columnas = header.split(";").length;
+  assert.equal(dias.length, 405);
+  assert.equal(resumen.split(";").length, columnas);
+  assert.ok(dias.every((dia) => dia.split(";").length === columnas));
+  assert.ok(resumen.endsWith(`;"Resumen";"";1;2;${report.actividad.avances};${report.actividad.cierres};"";""`));
+  assert.equal(dias.reduce((total, dia) => total + Number(dia.split(";").at(-3)), 0), report.actividad.cierres);
+  assert.ok(dias.at(-1)?.includes(`;"Día";"${report.hasta}";`));
 });
 
 test("el CSV incluye telemetría acumulada y deja el cierre sin inventar", () => {
   const report = buildReporteRendimiento(fuente(), project, generated);
   const csv = buildRendimientoCsv(report);
   assert.ok(csv.includes('"No registrado"'));
-  assert.ok(csv.includes(';37800;75;840;2380;56;140;350;"disponible"'));
+  assert.ok(csv.includes(';37800;75;840;2380;56;140;350;"disponible";"Persona";'));
   assert.ok(csv.includes('"Tiempo activo reportado (segundos)"'));
 });
 
