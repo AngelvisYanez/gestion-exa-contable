@@ -32,6 +32,8 @@ type WaConfig = {
   reportePendientesHora: string;
   reporteCierreActivo: boolean;
   reporteCierreHora: string;
+  reporteRendimientoActivo: boolean;
+  reporteRendimientoHora: string;
 };
 
 type GroupOpt = { id: string; name: string };
@@ -63,6 +65,8 @@ const EMPTY: WaConfig = {
   reportePendientesHora: "08:30",
   reporteCierreActivo: false,
   reporteCierreHora: "18:00",
+  reporteRendimientoActivo: false,
+  reporteRendimientoHora: "08:00",
 };
 
 export default function WhatsappConfigPage() {
@@ -405,6 +409,35 @@ export default function WhatsappConfigPage() {
               >
                 Enviar cierre ahora
               </Button>
+            </div>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader>
+            <CardTitle>Rendimiento diario</CardTitle>
+            <CardDescription>
+              Cada encargado activo recibe por WhatsApp privado la comparativa de avances y
+              tareas finalizadas de ayer y anteayer, por desarrollador.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <div className="flex items-center justify-between gap-3">
+              <Label htmlFor="rendimientoActivo">Enviar reporte diario</Label>
+              <Switch
+                id="rendimientoActivo"
+                checked={cfg.reporteRendimientoActivo}
+                onCheckedChange={(v) => setCfg((c) => ({ ...c, reporteRendimientoActivo: v }))}
+              />
+            </div>
+            <div className="max-w-64">
+              <Label htmlFor="hRendimiento">Hora de envío (Ecuador)</Label>
+              <Input
+                id="hRendimiento"
+                type="time"
+                value={cfg.reporteRendimientoHora}
+                onChange={(e) => setCfg((c) => ({ ...c, reporteRendimientoHora: e.target.value }))}
+              />
             </div>
           </CardContent>
         </Card>

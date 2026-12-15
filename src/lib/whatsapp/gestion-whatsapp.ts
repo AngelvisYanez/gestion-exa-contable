@@ -18,6 +18,8 @@ export type GestionWhatsappConfig = {
   reportePendientesHora: string;
   reporteCierreActivo: boolean;
   reporteCierreHora: string;
+  reporteRendimientoActivo: boolean;
+  reporteRendimientoHora: string;
   ultimoEnvioPendientes?: string;
   ultimoEnvioCierre?: string;
 };
@@ -50,6 +52,8 @@ export const DEFAULT_GESTION_WA_CONFIG: GestionWhatsappConfig = {
   reportePendientesHora: "08:30",
   reporteCierreActivo: false,
   reporteCierreHora: "18:00",
+  reporteRendimientoActivo: false,
+  reporteRendimientoHora: "08:00",
 };
 
 export type WhatsappDispatchLogEntry = {
@@ -58,11 +62,14 @@ export type WhatsappDispatchLogEntry = {
   etiqueta: string;
   ok: boolean;
   omitido?: boolean;
+  reintentable?: boolean;
   detalle: string;
 };
 
 export type WahaSessionInfo = { name: string; status: string };
 export type WahaGroupInfo = { id: string; name: string };
+
+export const WAHA_TEXT_LIMIT = 4000;
 
 export function sanitizeWahaSessionName(nombre?: string | null): string {
   return String(nombre || "")
@@ -97,6 +104,10 @@ export function parseGestionWhatsappConfig(raw: unknown): GestionWhatsappConfig 
       : "08:30",
     reporteCierreActivo: Boolean(r.reporteCierreActivo),
     reporteCierreHora: isHHmm(r.reporteCierreHora) ? String(r.reporteCierreHora) : "18:00",
+    reporteRendimientoActivo: r.reporteRendimientoActivo === true,
+    reporteRendimientoHora: /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(String(r.reporteRendimientoHora))
+      ? String(r.reporteRendimientoHora)
+      : "08:00",
     ultimoEnvioPendientes:
       typeof r.ultimoEnvioPendientes === "string" ? r.ultimoEnvioPendientes : undefined,
     ultimoEnvioCierre: typeof r.ultimoEnvioCierre === "string" ? r.ultimoEnvioCierre : undefined,
@@ -189,7 +200,7 @@ export async function sendGestionWhatsappMessage(
   const texto = mensaje
     .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F]/g, "")
     .trim()
-    .slice(0, 4000);
+    .slice(0, WAHA_TEXT_LIMIT);
   const effectiveUrl = (cfg.apiUrl || DEFAULT_WAHA_URL).trim();
   const effectiveKey = (cfg.apiKey || DEFAULT_WAHA_API_KEY).trim();
   if (!effectiveUrl) {
@@ -215,12 +226,14 @@ export async function sendGestionWhatsappMessage(
       body: JSON.stringify({ session: sessionName, chatId, text: texto }),
       signal: controller.signal,
     });
-    const bodyTxt = (await res.text()).slice(0, 300);
+    const bodyTxt = res.ok ? "" : (await res.text().catch(() => "")).slice(0, 300);
     return {
       fecha: ahora,
       destino: chatId,
       etiqueta,
       ok: res.ok,
+      // Con un error de red, un 408 o un 5xx, WAHA pudo aceptar el mensaje.
+      reintentable: res.status >= 400 && res.status < 500 && res.status !== 408,
       detalle: res.ok ? "Enviado por WAHA" : `HTTP ${res.status}: ${bodyTxt}`,
     };
   } catch (err) {

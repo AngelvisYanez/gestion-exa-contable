@@ -1,12 +1,12 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { History, Keyboard, Loader2, MousePointerClick, RefreshCw, Timer, Search } from "lucide-react";
 import Topbar from "@/components/layout/Topbar";
 import { DateRangeFilter, rangoDesdePreset, type DateRangeValue } from "@/components/date-range-filter";
 import { PaginationBar, FilterBar, ViewModeToggle, useResponsiveListView, type ListViewMode } from "@/components/list-controls";
 import { EstadoBadge, fechaLocal } from "@/components/status-badges";
-import { fmtFechaHoraZona } from "@/lib/timezone";
+import { fmtFechaHoraZona, startOfDayZona } from "@/lib/timezone";
 import { useAuth } from "@/contexts/AuthContext";
 import type { Dev } from "@/components/dashboard/types";
 import { usePagination } from "@/hooks/use-pagination";
@@ -132,9 +132,14 @@ export default function MonitoreoPage() {
   const [histBounds, setHistBounds] = useState<{ min: string; max: string } | null>(null);
   const [histItems, setHistItems] = useState<HistItem[]>([]);
   const [histConexiones, setHistConexiones] = useState<Dev["Conexiones_Diarias"]>([]);
-  const histPager = usePagination(histItems, {
-    resetKey: `${histPer}|${histRango.desde}|${histRango.hasta}`,
-  });
+  const histRangeKey = `${histPer}|${histRango.desde}|${histRango.hasta}`;
+  const histPager = usePagination(histItems, { resetKey: histRangeKey });
+  const conexionesPager = usePagination(histConexiones, { initialSize: 10, resetKey: histRangeKey });
+  const [histLoading, setHistLoading] = useState(false);
+  const [histError, setHistError] = useState("");
+  const histRequest = useRef<AbortController | null>(null);
+  const histRangoCompleto = !!histRango.desde && !!histRango.hasta;
+  const histListo = histRangoCompleto && !histLoading && !histError;
   const [histHint, setHistHint] = useState("");
   const [histTotal, setHistTotal] = useState(0);
   const [zoom, setZoom] = useState<string | null>(null);
@@ -171,6 +176,11 @@ export default function MonitoreoPage() {
     void loadDevs({ desde: hoy, hasta: hoy });
     // Carga inicial con hoy
     // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [db]);
+
+  useEffect(() => {
+    setHistOpen(false);
+    return () => histRequest.current?.abort();
   }, [db]);
 
   const applyRango = (next: DateRangeValue) => {
@@ -236,92 +246,79 @@ export default function MonitoreoPage() {
     } else setHistHint("");
   };
 
-  const cargarHistorial = async (perCod: number, rangoH: DateRangeValue) => {
-    setLoading(true);
+  const cargarHistorial = async (perCod: number, rangoH?: DateRangeValue) => {
+    histRequest.current?.abort();
+    const request = new AbortController();
+    histRequest.current = request;
+    setHistLoading(true);
+    setHistError("");
     try {
+      const fecha = rangoH?.hasta || fechaLocal();
       const qs = new URLSearchParams({
         view: "historial",
         Ses_Dat_Dis: db,
         Per_Cod: String(perCod),
-        Fecha: rangoH.hasta || fechaLocal(),
-        autoFecha: "0",
-        desde: rangoH.desde,
-        hasta: rangoH.hasta,
+        Fecha: fecha,
       });
-      const res = await fetch(`/api/devs?${qs.toString()}`);
+      if (rangoH) {
+        qs.set("desde", rangoH.desde);
+        qs.set("hasta", rangoH.hasta);
+      } else {
+        qs.set("rangoMaximo", "1");
+      }
+      const res = await fetch(`/api/devs?${qs.toString()}`, { signal: request.signal });
       const j = await res.json();
-      if (!j.success) throw new Error(j.message || "Error historial");
+      if (request.signal.aborted) return;
+      if (!res.ok || !j.success) throw new Error(j.message || "No se pudo cargar el historial.");
 
       const bounds = j.rango_disponible as { min: string; max: string } | undefined;
       if (bounds?.min && bounds?.max) setHistBounds(bounds);
 
       setHistRango({
-        desde: (j.desde as string) || rangoH.desde,
-        hasta: (j.hasta as string) || rangoH.hasta,
+        desde: (j.desde as string) || rangoH?.desde || bounds?.min || fecha,
+        hasta: (j.hasta as string) || rangoH?.hasta || bounds?.max || fecha,
       });
       setHistItems(j.historial || []);
       setHistConexiones(j.conexiones_diarias || []);
       setHistTotal(j.total_registros || (j.historial || []).length);
       applyHistHint(j.fechas_disponibles);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Error");
+      if (!request.signal.aborted) {
+        setHistError(e instanceof Error ? e.message : "No se pudo cargar el historial.");
+      }
     } finally {
-      setLoading(false);
+      if (!request.signal.aborted) {
+        histRequest.current = null;
+        setHistLoading(false);
+      }
     }
   };
 
-  /** Abre historial con el rango máximo disponible del desarrollador. */
-  const abrirHistorial = async (d: Dev) => {
+  const abrirHistorial = (d: Dev) => {
     setHistPer(d.Per_Cod);
     setHistNombre(d.Nombre);
+    setHistRango({ desde: hoy, hasta: hoy });
+    setHistBounds(null);
     setHistOpen(true);
-    setHistItems([]);
-    setHistConexiones([]);
-    setHistHint("");
-    setHistTotal(0);
-    setLoading(true);
-    try {
-      const qs = new URLSearchParams({
-        view: "historial",
-        Ses_Dat_Dis: db,
-        Per_Cod: String(d.Per_Cod),
-        Fecha: fechaLocal(),
-        rangoMaximo: "1",
-      });
-      const res = await fetch(`/api/devs?${qs.toString()}`);
-      const j = await res.json();
-      if (!j.success) throw new Error(j.message || "Error historial");
-
-      const bounds = j.rango_disponible as { min: string; max: string } | undefined;
-      if (bounds?.min && bounds?.max) setHistBounds(bounds);
-
-      setHistRango({
-        desde: (j.desde as string) || bounds?.min || fechaLocal(),
-        hasta: (j.hasta as string) || bounds?.max || fechaLocal(),
-      });
-      setHistItems(j.historial || []);
-      setHistConexiones(j.conexiones_diarias || []);
-      setHistTotal(j.total_registros || (j.historial || []).length);
-      applyHistHint(j.fechas_disponibles);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Error");
-    } finally {
-      setLoading(false);
-    }
+    histPager.setPage(1);
+    conexionesPager.setPage(1);
+    void cargarHistorial(d.Per_Cod);
   };
 
   const applyHistRango = (next: DateRangeValue) => {
     setHistRango(next);
     if (histPer > 0 && next.desde && next.hasta) {
       void cargarHistorial(histPer, next);
+    } else {
+      histRequest.current?.abort();
+      setHistLoading(false);
+      setHistError("");
     }
   };
 
   const resetHistMax = () => {
     if (!histBounds || histPer <= 0) return;
-    const next = { desde: histBounds.min, hasta: histBounds.max };
-    setHistRango(next);
-    void cargarHistorial(histPer, next);
+    applyHistRango({ desde: histBounds.min, hasta: histBounds.max });
   };
 
   const online = devs.filter((d) => d.Estado_Conexion === "Online").length;
@@ -486,7 +483,7 @@ export default function MonitoreoPage() {
                     variant="outline"
                     size="sm"
                     className="mt-3 w-full"
-                    onClick={() => void abrirHistorial(d)}
+                    onClick={() => abrirHistorial(d)}
                   >
                     <History />
                     Historial
@@ -590,7 +587,7 @@ export default function MonitoreoPage() {
                       </div>
                     </TableCell>
                     <TableCell className="text-right">
-                      <Button type="button" variant="outline" size="sm" onClick={() => void abrirHistorial(d)}>
+                      <Button type="button" variant="outline" size="sm" onClick={() => abrirHistorial(d)}>
                         <History />
                         Historial
                       </Button>
@@ -627,13 +624,16 @@ export default function MonitoreoPage() {
           </div>
         )}
 
-        <Dialog open={histOpen} onOpenChange={setHistOpen}>
+        <Dialog open={histOpen} onOpenChange={(open) => {
+          if (!open) histRequest.current?.abort();
+          setHistOpen(open);
+        }}>
           <DialogContent className="max-h-[90dvh] max-w-5xl overflow-y-auto">
             <DialogHeader>
               <DialogTitle>Historial: {histNombre}</DialogTitle>
               <DialogDescription>
                 Capturas y telemetria · BD {db}
-                {histTotal > 0 ? ` · ${histTotal} registros` : ""}
+                {histListo && histTotal > 0 ? ` · ${histTotal} registros` : ""}
               </DialogDescription>
             </DialogHeader>
             <FilterBar>
@@ -647,52 +647,125 @@ export default function MonitoreoPage() {
                 showPresets
               />
             </FilterBar>
-            {histHint && <p className="truncate text-xs text-muted-foreground">{histHint}</p>}
-            <section className="rounded-lg border p-3">
-              <h3 className="mb-2 text-sm font-semibold">Primera conexión por día · Guayaquil</h3>
-              {histConexiones.length ? <div className="max-h-40 overflow-y-auto text-xs">{histConexiones.map((c) => <div key={c.Fecha} className="flex justify-between border-b py-1"><span>{c.Fecha}</span><span>{horaLocal(c.Primera_Conexion)}</span></div>)}</div> : <p className="text-xs text-muted-foreground">Sin conexiones verificadas en este rango.</p>}
-            </section>
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-              {histPager.slice.map((it) => (
-                <Card key={it.Tel_Cod} className="overflow-hidden">
-                  <CapturaThumb
-                    key={it.Tel_Captura_Url || it.Tel_Cod}
-                    src={it.Tel_Captura_Url}
-                    onOpen={() => setZoom(it.Tel_Captura_Url)}
-                  />
-                  <CardContent className="space-y-1 p-3">
-                    <div className="flex items-center justify-between gap-2 text-sm font-bold">
-                      <span>{horaLocal(it.Tel_Fecha_Hora, it.Tel_Hora_Local)}</span>
-                      <ActMeter value={it.Tel_Porc_Actividad} />
-                    </div>
-                    <div className="truncate text-xs font-semibold">
-                      {it.Tel_Ventana_Activa || "Sin ventana"}
-                      {it.Tel_Es_IDE ? " · IDE" : ""}
-                    </div>
-                    <div className="truncate text-[11px] text-muted-foreground">{it.Tar_Titulo || "Tarea general"}</div>
-                    <div className="flex gap-3 pt-1 text-[10px] text-muted-foreground">
-                      <span>{fmtNum(it.Tel_Clicks)} clk</span>
-                      <span>{fmtNum(it.Tel_Teclas)} tec</span>
-                    </div>
-                  </CardContent>
-                </Card>
-              ))}
-              {!loading && histItems.length === 0 && (
-                <p className="col-span-full py-10 text-center text-sm text-muted-foreground">
-                  Sin registros en el rango seleccionado
+            <section aria-labelledby="hist-conexiones-titulo" className="min-w-0 rounded-lg border border-border">
+              <header className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 px-3 py-2.5 sm:px-4">
+                <h3 id="hist-conexiones-titulo" className="text-sm font-semibold">Primera conexión por día</h3>
+                <span className="text-xs text-muted-foreground">Hora de Guayaquil</span>
+              </header>
+              {histLoading && (
+                <p role="status" className="flex items-center gap-2 border-t px-3 py-3 text-sm text-muted-foreground sm:px-4">
+                  <Loader2 aria-hidden="true" className="size-4 animate-spin" />
+                  Cargando historial…
                 </p>
               )}
-            </div>
-            <PaginationBar
-              page={histPager.page}
-              totalPages={histPager.totalPages}
-              total={histPager.total}
-              from={histPager.from}
-              to={histPager.to}
-              pageSize={histPager.pageSize}
-              onPageChange={histPager.setPage}
-              onPageSizeChange={histPager.setPageSize}
-            />
+              {histError && (
+                <div className="px-3 pb-3 sm:px-4">
+                  <Alert variant="destructive">{histError}</Alert>
+                </div>
+              )}
+              {!histRangoCompleto && (
+                <p className="border-t px-3 py-3 text-sm text-muted-foreground sm:px-4">Selecciona las dos fechas del rango.</p>
+              )}
+              {histListo && (histConexiones.length === 0 ? (
+                <p role="status" className="border-t px-3 py-3 text-sm text-muted-foreground sm:px-4">
+                  Sin conexiones verificadas en este rango.
+                </p>
+              ) : (
+                <Table aria-labelledby="hist-conexiones-titulo" className="border-t border-border">
+                  <TableHeader className="bg-muted/50">
+                    <TableRow>
+                      <TableHead scope="col" className="h-8 px-3 sm:px-4">Fecha</TableHead>
+                      <TableHead scope="col" className="h-8 px-3 text-right sm:px-4">Primera conexión</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {conexionesPager.slice.map((conexion) => (
+                      <TableRow key={conexion.Fecha}>
+                        <TableCell className="px-3 py-1.5 sm:px-4">
+                          <time dateTime={conexion.Fecha}>
+                            {fmtFechaHoraZona(startOfDayZona(conexion.Fecha), {
+                              weekday: "long", day: "numeric", month: "short", year: "numeric",
+                            })}
+                          </time>
+                        </TableCell>
+                        <TableCell className="px-3 py-1.5 text-right font-semibold tabular-nums sm:px-4">
+                          <time dateTime={conexion.Primera_Conexion}>
+                            {fmtFechaHoraZona(conexion.Primera_Conexion, {
+                              hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+                            })}
+                          </time>
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              ))}
+              {histListo && conexionesPager.totalPages > 1 && (
+                <nav aria-label="Páginas de conexiones diarias" className="px-3 pb-3 sm:px-4">
+                  <PaginationBar
+                    page={conexionesPager.page}
+                    totalPages={conexionesPager.totalPages}
+                    total={conexionesPager.total}
+                    from={conexionesPager.from}
+                    to={conexionesPager.to}
+                    pageSize={conexionesPager.pageSize}
+                    onPageChange={conexionesPager.setPage}
+                    hidePageSize
+                    className="mt-0"
+                  />
+                </nav>
+              )}
+            </section>
+            {histListo && (
+              <>
+                {histHint && <p className="truncate text-xs text-muted-foreground">{histHint}</p>}
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                  {histPager.slice.map((it) => (
+                    <Card key={it.Tel_Cod} className="overflow-hidden">
+                      <CapturaThumb
+                        key={it.Tel_Captura_Url || it.Tel_Cod}
+                        src={it.Tel_Captura_Url}
+                        onOpen={() => setZoom(it.Tel_Captura_Url)}
+                      />
+                      <CardContent className="space-y-1 p-3">
+                        <div className="flex items-center justify-between gap-2 text-sm font-bold">
+                          <span>{horaLocal(it.Tel_Fecha_Hora, it.Tel_Hora_Local)}</span>
+                          <ActMeter value={it.Tel_Porc_Actividad} />
+                        </div>
+                        <div className="truncate text-xs font-semibold">
+                          {it.Tel_Ventana_Activa || "Sin ventana"}
+                          {it.Tel_Es_IDE ? " · IDE" : ""}
+                        </div>
+                        <div className="truncate text-[11px] text-muted-foreground">{it.Tar_Titulo || "Tarea general"}</div>
+                        <div className="flex gap-3 pt-1 text-[10px] text-muted-foreground">
+                          <span>{fmtNum(it.Tel_Clicks)} clk</span>
+                          <span>{fmtNum(it.Tel_Teclas)} tec</span>
+                        </div>
+                      </CardContent>
+                    </Card>
+                  ))}
+                  {histItems.length === 0 && (
+                    <p className="col-span-full py-10 text-center text-sm text-muted-foreground">
+                      Sin registros en el rango seleccionado
+                    </p>
+                  )}
+                </div>
+                {histPager.total > 0 && (
+                  <nav aria-label="Páginas de capturas">
+                    <PaginationBar
+                      page={histPager.page}
+                      totalPages={histPager.totalPages}
+                      total={histPager.total}
+                      from={histPager.from}
+                      to={histPager.to}
+                      pageSize={histPager.pageSize}
+                      onPageChange={histPager.setPage}
+                      onPageSizeChange={histPager.setPageSize}
+                    />
+                  </nav>
+                )}
+              </>
+            )}
           </DialogContent>
         </Dialog>
 

@@ -833,9 +833,10 @@ export async function updateTarea(
     if (patch.estado === "Finalizada") {
       await prisma.$executeRawUnsafe(
         `UPDATE aud_tareas
-         SET Tar_Estado = ?, Tar_Fecha_Culminacion = NOW()
+         SET Tar_Estado = ?, Tar_Fecha_Culminacion = ?
          WHERE Tar_Cod = ? AND Tar_Est = 'A'`,
         patch.estado,
+        hoyFecha(),
         tarCod
       );
       // Tarea finalizada al 100%: resuelve el ticket vinculado, si lo hay.
@@ -932,7 +933,8 @@ export async function updateTarea(
     sets.push("Tar_Estado = ?");
     params.push(patch.estado);
     if (patch.estado === "Finalizada") {
-      sets.push("Tar_Fecha_Culminacion = NOW()");
+      sets.push("Tar_Fecha_Culminacion = ?");
+      params.push(hoyFecha());
     } else {
       sets.push("Tar_Fecha_Culminacion = NULL");
     }
@@ -994,6 +996,7 @@ export async function registrarAvance(
 ) {
   const prisma = getPrisma(dbDis);
   const pct = Math.max(0, Math.min(100, opts.porcentaje));
+  const ahora = new Date();
   // Raw SQL: en EXA Ava_Descripcion vuelve como bytes y Prisma falla al mapear el registro creado
   await prisma.$executeRawUnsafe(
     `INSERT INTO aud_tareas_avances (Tar_Cod, Usu_Cod, Ava_Descripcion, Ava_Porcentaje, Ava_Fecha, Ava_Est)
@@ -1002,14 +1005,14 @@ export async function registrarAvance(
     opts.usuCod || null,
     opts.descripcion || null,
     pct,
-    new Date()
+    ahora
   );
 
   let tickets_resueltos: Array<{ Tic_Cod: number; Db: string }> = [];
   if (pct >= 100) {
     await prisma.$executeRawUnsafe(
       `UPDATE aud_tareas SET Tar_Estado = 'Finalizada', Tar_Fecha_Culminacion = ? WHERE Tar_Cod = ?`,
-      new Date(),
+      fechaEnZona(ahora),
       opts.tarCod
     );
     // 100% de la tarea: el ticket vinculado (si existe) pasa a resuelto.

@@ -1,5 +1,4 @@
 import { NextRequest, NextResponse } from "next/server";
-import { hoyFecha } from "@/lib/timezone";
 import {
   buildReporteCierreGestion,
   buildReportePendientesGestion,
@@ -9,21 +8,11 @@ import {
   setGestionWhatsappConfig,
 } from "@/lib/whatsapp/gestion-wa-store";
 import { sendGestionWhatsappMessage } from "@/lib/whatsapp/gestion-whatsapp";
+import { enviarRendimientoDiario } from "@/lib/whatsapp/envio-rendimiento-diario";
+import { horarioRendimiento } from "@/lib/whatsapp/reporte-rendimiento-diario";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-
-function horaEcuadorHHmm(): string {
-  const parts = new Intl.DateTimeFormat("en-GB", {
-    timeZone: "America/Guayaquil",
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false,
-  }).formatToParts(new Date());
-  const h = parts.find((p) => p.type === "hour")?.value || "00";
-  const m = parts.find((p) => p.type === "minute")?.value || "00";
-  return `${h}:${m}`;
-}
 
 async function runScheduledReports(req: NextRequest) {
   const expectedSecret = (process.env.CRON_SECRET || "").trim();
@@ -35,12 +24,11 @@ async function runScheduledReports(req: NextRequest) {
     }
   }
 
-  const hoy = hoyFecha();
-  const horaActual = horaEcuadorHHmm();
+  const { fecha: hoy, hora: horaActual } = horarioRendimiento(new Date());
   const cfg = await getGestionWhatsappConfig();
   const resultados: Array<{ tipo: string; ok: boolean; detalle: string }> = [];
 
-  if (!cfg.habilitado || !cfg.grupoGestion) {
+  if (!cfg.habilitado || (!cfg.grupoGestion && !cfg.reporteRendimientoActivo)) {
     return NextResponse.json({
       success: true,
       skipped: true,
@@ -51,8 +39,28 @@ async function runScheduledReports(req: NextRequest) {
 
   let changed = false;
   const nextPatch: Partial<typeof cfg> = {};
+  let rendimiento: Awaited<ReturnType<typeof enviarRendimientoDiario>> | undefined;
+  let estadoRendimiento = 200;
+
+  if (cfg.reporteRendimientoActivo && horaActual >= cfg.reporteRendimientoHora) {
+    if (!expectedSecret) {
+      estadoRendimiento = 503;
+      resultados.push({ tipo: "rendimiento", ok: false, detalle: "Falta configurar CRON_SECRET" });
+    } else {
+      try {
+        rendimiento = await enviarRendimientoDiario(cfg, hoy);
+        const ok = rendimiento.destinos > 0 && !rendimiento.rechazados && !rendimiento.inciertos
+          && !rendimiento.enCurso && !rendimiento.sinTelefono;
+        resultados.push({ tipo: "rendimiento", ok, detalle: "Consulta los conteos de entrega" });
+      } catch {
+        estadoRendimiento = 500;
+        resultados.push({ tipo: "rendimiento", ok: false, detalle: "Error al consultar o guardar el reporte diario" });
+      }
+    }
+  }
 
   if (
+    cfg.grupoGestion &&
     cfg.reportePendientesActivo &&
     horaActual >= cfg.reportePendientesHora &&
     cfg.ultimoEnvioPendientes !== hoy
@@ -72,6 +80,7 @@ async function runScheduledReports(req: NextRequest) {
   }
 
   if (
+    cfg.grupoGestion &&
     cfg.reporteCierreActivo &&
     horaActual >= cfg.reporteCierreHora &&
     cfg.ultimoEnvioCierre !== hoy
@@ -93,11 +102,12 @@ async function runScheduledReports(req: NextRequest) {
   if (changed) await setGestionWhatsappConfig(null, nextPatch);
 
   return NextResponse.json({
-    success: true,
+    success: estadoRendimiento === 200,
     fecha: hoy,
     horaActual,
     resultados,
-  });
+    rendimiento,
+  }, { status: estadoRendimiento });
 }
 
 export async function GET(req: NextRequest) {

@@ -74,6 +74,29 @@ indica el período consultado y las fechas con registros, sin mezclar ambos rang
 Las tareas compartidas cuentan para cada persona asignada: la suma por persona puede
 superar el total de tareas del resumen.
 
+## Envío diario de rendimiento por WhatsApp
+
+En **Configuración → WhatsApp → Rendimiento diario**, la hora inicial es 08:00
+de Ecuador. El reporte compara anteayer con ayer y se envía en privado a los
+encargados activos con teléfono válido en EXA. Cada desarrollador activo aparece,
+incluso con cero avances o finalizaciones. Los avances se atribuyen a quien los
+registró y las finalizaciones a cada desarrollador con asignación activa.
+Las nuevas finalizaciones guardan la fecha calendario de Ecuador. El reporte toma
+las fechas históricas de finalización tal como quedaron guardadas.
+
+Antes de activar el reporte en el panel de la base operativa de tareas, configura
+`CRON_SECRET` en el servidor y verifica que el programador existente invoque
+`POST /api/whatsapp/cron` cada cinco minutos con el encabezado `x-cron-secret`.
+Si falta esa tarea, créala con la misma frecuencia (`*/5 * * * *`) y toma el
+secreto de la configuración protegida del programador. En el entorno de prueba,
+comprueba los cortes de Ecuador y la entrega con un proveedor de WhatsApp de prueba.
+
+La respuesta autenticada del cron incluye conteos de entregas, números faltantes,
+rechazos y resultados inciertos. Los rechazos confirmados pueden reintentarse
+durante el mismo día. Para revisar resultados inciertos, consulta en WAHA si se
+aceptó el mensaje de esa fecha y parte. El cron conserva el estado en
+`aud_dev_rendimiento_envio`.
+
 ## ExaMonitor.exe
 
 Login con **cédula + contraseña EXA** (mismo usuario del panel). Ya no usa Per_Cod fijo.

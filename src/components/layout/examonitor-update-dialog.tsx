@@ -43,12 +43,12 @@ export function ExaMonitorUpdateDialog() {
       <DialogContent className="max-w-md">
         <DialogHeader>
           <DialogTitle>Nueva versión de ExaMonitor {EXAMONITOR_VERSION}</DialogTitle>
-          <DialogDescription>ExaMonitor ahora se organiza igual que Gestión.</DialogDescription>
+          <DialogDescription>Ahora puedes pausar tu monitoreo mientras estás en una reunión.</DialogDescription>
         </DialogHeader>
         <ul className="list-disc space-y-2 pl-5 text-sm">
-          <li>Pestañas Mis tareas, Tareas del equipo, Tickets y Capacitaciones, con tu tarea y ticket activos siempre arriba.</li>
-          <li>Las tareas del equipo se agrupan por responsable y también se ven en Kanban o en lista.</li>
-          <li>Capacitaciones muestra un calendario del mes; con permiso de gestión puedes editarlas y eliminarlas.</li>
+          <li>Botón Reunión: pausa el monitoreo hasta que la termines, desde ExaMonitor o desde Gestión, o como máximo 3 horas.</li>
+          <li>En Tickets, encargado y atención ven Mis tickets, Del equipo y Sin asignar.</li>
+          <li>Editar y eliminar capacitaciones vuelve a funcionar desde ExaMonitor.</li>
         </ul>
         <DialogFooter>
           <Button type="button" variant="outline" onClick={dismiss}>Ahora no</Button>
