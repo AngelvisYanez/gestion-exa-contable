@@ -35,6 +35,7 @@ type NotificationsContextValue = {
   /** Marca como leída y abre el detalle del elemento. Devuelve false si no tiene destino. */
   openNotification: (n: AppNotification) => boolean;
   lastTaskEventAt: number;
+  lastTicketEventId: string | null;
   prefs: NotifPrefs;
 };
 
@@ -46,6 +47,7 @@ export function NotificationsProvider({ children }: { children: ReactNode }) {
   const [items, setItems] = useState<AppNotification[]>([]);
   const [toast, setToast] = useState<AppNotification | null>(null);
   const [lastTaskEventAt, setLastTaskEventAt] = useState(0);
+  const [lastTicketEventId, setLastTicketEventId] = useState<string | null>(null);
   const [prefs, setPrefs] = useState<NotifPrefs>(DEFAULT_NOTIF_PREFS);
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const seen = useRef(new Set<string>());
@@ -93,6 +95,8 @@ export function NotificationsProvider({ children }: { children: ReactNode }) {
   const pushEvent = useCallback((event: AppEvent) => {
     if (event.type === "heartbeat") return;
     if (seen.current.has(event.id)) return;
+
+    if (event.kind === "ticket" || event.ticCod) setLastTicketEventId(event.id);
 
     const current = prefsRef.current;
     if (!isEventTypeEnabled(current, event.type)) return;
@@ -210,9 +214,10 @@ export function NotificationsProvider({ children }: { children: ReactNode }) {
       clearAll,
       openNotification,
       lastTaskEventAt,
+      lastTicketEventId,
       prefs,
     }),
-    [items, unread, toast, dismissToast, markAllRead, markRead, clearAll, openNotification, lastTaskEventAt, prefs]
+    [items, unread, toast, dismissToast, markAllRead, markRead, clearAll, openNotification, lastTaskEventAt, lastTicketEventId, prefs]
   );
 
   return (

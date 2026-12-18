@@ -21,6 +21,8 @@ import { hasRolePermission } from "@/lib/auth/role-permissions";
 
 export type Slice = { label: string; value: number; color: string };
 
+const TICKETS_SIN_ASIGNAR_HOY = "/tickets?bandeja=sin_asignar";
+
 export type AssigneeMetric = {
   Per_Cod: number;
   Nombre: string;
@@ -77,13 +79,13 @@ export function EquipoColaWidget({
   ausente,
   offline,
   sinAsignar,
-  ticketsNuevos,
+  ticketsSinAsignar,
 }: {
   online: number | null;
   ausente: number | null;
   offline: number | null;
   sinAsignar: number;
-  ticketsNuevos: number | null;
+  ticketsSinAsignar: number | null;
 }) {
   const { user } = useAuth();
   return (
@@ -99,9 +101,9 @@ export function EquipoColaWidget({
         <div className="mt-0.5 text-xl font-bold tabular-nums leading-none">{sinAsignar}</div>
       </div>
       {hasRolePermission(user, "tickets.ver") && <div className="min-h-0 flex-1 rounded-lg border border-amber-200 bg-amber-50/60 px-2.5 py-2">
-        <div className="text-[10px] font-bold uppercase text-amber-800">Tickets nuevos en vivo</div>
-        <div className="mt-0.5 text-xl font-bold tabular-nums leading-none text-amber-900">{ticketsNuevos ?? "—"}</div>
-        <Link href="/tickets" className="mt-1 inline-flex text-[10px] font-bold text-amber-800 hover:underline">
+        <div className="text-[10px] font-bold uppercase text-amber-800">Tickets sin asignar hoy</div>
+        <div className="mt-0.5 text-xl font-bold tabular-nums leading-none text-amber-900">{ticketsSinAsignar ?? "—"}</div>
+        <Link href={TICKETS_SIN_ASIGNAR_HOY} className="mt-1 inline-flex text-[10px] font-bold text-amber-800 hover:underline">
           Ver bandeja →
         </Link>
       </div>}
@@ -173,19 +175,19 @@ function Acceso({ href, label, icon: Icon, badge }: {
       <Link href={href}>
         <Icon className="size-4 shrink-0" aria-hidden="true" />
         <span className="min-w-0 flex-1 text-left">{label}</span>
-        {!!badge && <Badge variant="danger" className="shrink-0 px-1.5 text-[10px]" aria-label={`${badge} tickets nuevos en vivo`}>{badge}</Badge>}
+        {!!badge && <Badge variant="danger" className="shrink-0 px-1.5 text-[10px]">{badge}</Badge>}
         <ArrowRight className="size-3.5 shrink-0 opacity-60" aria-hidden="true" />
       </Link>
     </Button>
   );
 }
 
-export function ManagerAccesosWidget({ ticketsNuevos }: { ticketsNuevos: number | null }) {
+export function ManagerAccesosWidget({ ticketsSinAsignar }: { ticketsSinAsignar: number | null }) {
   const { user } = useAuth();
   return (
     <nav aria-label="Accesos rápidos" className="grid content-start gap-2">
       {hasRolePermission(user, "tareas.ver") && <Acceso href="/tareas" label="Tareas" icon={ClipboardList} />}
-      {hasRolePermission(user, "tickets.ver") && <Acceso href="/tickets" label="Tickets" icon={Ticket} badge={ticketsNuevos} />}
+      {hasRolePermission(user, "tickets.ver") && <Acceso href={TICKETS_SIN_ASIGNAR_HOY} label="Tickets sin asignar hoy" icon={Ticket} badge={ticketsSinAsignar} />}
       {hasRolePermission(user, "monitoreo.ver") && <Acceso href="/monitoreo" label="Monitoreo" icon={Users} />}
     </nav>
   );

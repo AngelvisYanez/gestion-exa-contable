@@ -12,6 +12,7 @@ import { linkTicketTarea } from "@/lib/ticket-tarea";
 import { asignacionSoloPropia } from "@/lib/ticket-assign";
 import { ticketScopeForSession } from "@/lib/ticket-scope";
 import { listOfsercontCatalogo } from "@/lib/brief/catalog";
+import { hoyFecha } from "@/lib/timezone";
 import {
   assignTicket,
   attachTicketEvidencias,
@@ -45,6 +46,11 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ success: false, message: "Tu rol no tiene acceso a tickets." }, { status: 403 });
     }
     const sp = req.nextUrl.searchParams;
+    if (sp.get("resumen") === "1") {
+      const hoy = hoyFecha();
+      const { sin_asignar } = await ticketsKpisBases({ desde: hoy, hasta: hoy });
+      return NextResponse.json({ success: true, kpis: { sin_asignar } });
+    }
     if (sp.get("modulos") === "1") {
       const db = sanitizeDbDis(sp.get("Ses_Dat_Dis"));
       const modulos = await listOfsercontCatalogo(db);

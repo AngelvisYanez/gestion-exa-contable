@@ -483,6 +483,9 @@ export default function TicketsPage({ mode = "all" }: { mode?: "all" | "mine" })
     if (isMine) {
       setBandeja("asignados");
       setTodasLasFechas(true);
+    } else if (new URLSearchParams(window.location.search).get("bandeja") === "sin_asignar") {
+      setBandeja("sin_asignar");
+      setRango(rangoTicketsPreset("hoy"));
     }
     setVistaLista(true);
   }, [authLoading, user, isMine]);

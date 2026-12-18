@@ -53,6 +53,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { DevDashboard } from "@/components/dashboard/dev-dashboard";
 import { ExportarRendimiento } from "@/components/dashboard/exportar-rendimiento";
+import { useTicketsSinAsignar } from "@/hooks/use-tickets-sin-asignar";
 import type { DashboardMetrics } from "@/lib/dashboard";
 
 const DashboardGrid = dynamic(
@@ -69,7 +70,6 @@ const DashboardGrid = dynamic(
 
 type Metrics = DashboardMetrics & {
   db: string;
-  ticketsNuevos: number | null;
 };
 
 export default function HomePage() {
@@ -91,6 +91,9 @@ export default function HomePage() {
 
   const isDev = user?.role === "developer";
   const isAtencion = user?.role === "atencion";
+  const ticketsSinAsignar = useTicketsSinAsignar(
+    !authLoading && !isDev && !isAtencion && hasRolePermission(user, "tickets.ver"),
+  );
 
   useEffect(() => {
     if (authLoading || isDev || isAtencion || !user) return;
@@ -214,11 +217,11 @@ export default function HomePage() {
             ausente={m?.ausente ?? null}
             offline={m?.offline ?? null}
             sinAsignar={m?.sinAsignar ?? 0}
-            ticketsNuevos={m?.ticketsNuevos ?? null}
+            ticketsSinAsignar={ticketsSinAsignar}
           />
         );
       case "accesos":
-        return <ManagerAccesosWidget ticketsNuevos={m?.ticketsNuevos ?? null} />;
+        return <ManagerAccesosWidget ticketsSinAsignar={ticketsSinAsignar} />;
       case "chart-estado":
         return (
           <ApexEstadoWidget
@@ -249,7 +252,7 @@ export default function HomePage() {
       case "rendimiento-radar":
         return <RendimientoRadarWidget rows={m?.porAsignado || []} />;
       case "comparativa-rendimiento":
-        return <ComparativaRendimientoWidget rows={m?.comparativa || []} />;
+        return <ComparativaRendimientoWidget rows={m?.porAsignado ?? []} corte={rango.hasta} />;
       case "apoyo-tareas":
         return <ApoyoTareasWidget rows={m?.apoyos || []} />;
       case "carga-asignado":
@@ -446,7 +449,7 @@ export default function HomePage() {
 
         {datosCoinciden && !error && (
           <div className="mb-4 space-y-1 text-sm text-muted-foreground">
-            <p><strong className="text-foreground">Estado al {rango.hasta}</strong> · {avances} avances y {cierres} cierres registrados del {rango.desde} al {rango.hasta}.</p>
+            <p><strong className="text-foreground">Estado al {rango.hasta}</strong> · {avances} avances registrados y {cierres} cierres del período ({rango.desde} al {rango.hasta}).</p>
             <p className="text-xs">Estado calculado con las fechas y avances disponibles. El desglose usa las asignaciones vigentes.</p>
             {k?.total === 0 && avances === 0 && cierres === 0 && <p>Sin tareas ni actividad de tareas para este período.</p>}
           </div>
@@ -479,7 +482,7 @@ export default function HomePage() {
           />
         )}
         {ready && (!datosCoinciden || error) && prefs.enabled.includes("accesos") && (
-          <div className="max-w-xs"><ManagerAccesosWidget ticketsNuevos={datosProyecto?.ticketsNuevos ?? null} /></div>
+          <div className="max-w-xs"><ManagerAccesosWidget ticketsSinAsignar={ticketsSinAsignar} /></div>
         )}
 
         <CustomizeWidgetsDialog

@@ -729,15 +729,6 @@ export function pickTicketByOrigen(rows: Ticket[], preferDb?: string | null): Ti
   return null;
 }
 
-export async function countTicketsNuevos(dbDis: string) {
-  const db = sanitizeDbDis(dbDis);
-  const prisma = getPrisma(db);
-  const rows = await prisma.$queryRawUnsafe<Array<{ c: number | bigint }>>(
-    `SELECT COUNT(*) AS c FROM tickets WHERE Tic_Est = '0'`
-  );
-  return Number(rows[0]?.c || 0);
-}
-
 export async function ticketsKpis(
   dbDis: string,
   opts: { desde?: string | null; hasta?: string | null; q?: string } = {}

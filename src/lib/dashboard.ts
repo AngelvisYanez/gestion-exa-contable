@@ -16,6 +16,7 @@ export type AssigneeMetric = {
   pendientes: number;
   avance_promedio: number;
   cumplimiento: number;
+  porPlazo?: Partial<Record<CategoriaPlazo, { total: number; completadas: number }>>;
 };
 
 export type TeamDayPoint = {
@@ -282,7 +283,6 @@ export type DashboardMetrics = {
   online: number | null;
   ausente: number | null;
   offline: number | null;
-  ticketsNuevos?: number | null;
   rango: { desde: string; hasta: string; min: string; max: string };
   comparativa: ComparativaDev[];
   /** Ranking de quien mas apoyo en tareas (por plazo). */
@@ -1456,10 +1456,15 @@ export async function getDashboardMetrics(
         byPer.set(as.Per_Cod, row);
       }
       row.total++;
+      const plazos = (row.porPlazo ??= {});
+      const porPlazo = (plazos[plazo] ??= { total: 0, completadas: 0 });
+      porPlazo.total++;
       const pct = t.Ava_Porcentaje || 0;
       row.avance_promedio += pct;
-      if (estado === "Finalizada") row.completadas++;
-      else if (pct > 0 || estado === "En Proceso") row.proceso++;
+      if (estado === "Finalizada") {
+        row.completadas++;
+        porPlazo.completadas++;
+      } else if (pct > 0 || estado === "En Proceso") row.proceso++;
       else row.pendientes++;
     }
   }

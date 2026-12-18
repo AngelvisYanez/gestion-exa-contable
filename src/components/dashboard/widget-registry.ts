@@ -112,8 +112,8 @@ export const MANAGER_CATALOG: WidgetMeta[] = [
   },
   {
     id: "comparativa-rendimiento",
-    title: "Comparativa de rendimiento",
-    description: "Rendimiento por plazo de tarea: diaria, semanal y mensual",
+    title: "Tareas por desarrollador",
+    description: "Tareas finalizadas sobre el total por persona, con filtro por plazo",
     defaultLayout: { i: "comparativa-rendimiento", x: 0, y: 36, w: 12, h: 9, minW: 5, minH: 7 },
   },
   {

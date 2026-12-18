@@ -1,31 +1,29 @@
 "use client";
 
-import { useState } from "react";
+import { useId, useState } from "react";
+import { Select } from "@/components/ui/select";
 import {
   ApexDonutChart,
   ApoyoRankingChart,
-  PlazoComparativaChart,
   TeamBarsChart,
   TeamRadarChart,
   TeamWaveChart,
-  type ComparativaMetricKey,
 } from "@/components/charts/apex-team-charts";
-import type { ApoyoDev, AssigneeMetric, ComparativaDev, TeamDayPoint } from "@/lib/dashboard";
+import type { ApoyoDev, AssigneeMetric, TeamDayPoint } from "@/lib/dashboard";
 import type { Slice } from "@/components/dashboard/metric-widgets";
-import { cn } from "@/lib/utils";
+import { CATEGORIAS_PLAZO, type CategoriaPlazo } from "@/lib/plazo-tarea";
+import { APP_LOCALE } from "@/lib/timezone";
 
-const COMPARATIVA_METRICS: Array<{
-  key: ComparativaMetricKey;
-  label: string;
-  hint: string;
-}> = [
-  { key: "cumplimiento", label: "Cumplimiento", hint: "% de tareas finalizadas" },
-  { key: "avance_promedio", label: "Avance %", hint: "Promedio del % de avance" },
-  { key: "avances_dia", label: "Avances/dia", hint: "Avances registrados por dia del rango" },
-  { key: "completadas_dia", label: "Completadas/dia", hint: "Tareas culminadas por dia del rango" },
-  { key: "apoyos", label: "Apoyos", hint: "Tareas en las que apoyo a un companero" },
-  { key: "total", label: "Tareas", hint: "Total de tareas del plazo" },
-];
+const PLAZOS_LABELS: Record<CategoriaPlazo, string> = {
+  Diaria: "Diarias",
+  Semanal: "Semanales",
+  Mensual: "Mensuales",
+  "Sin fechas": "Sin fechas",
+};
+
+const formatoCumplimiento = new Intl.NumberFormat(APP_LOCALE, {
+  style: "percent", maximumFractionDigits: 1,
+});
 
 export function RendimientoOndaWidget({ serie }: { serie: TeamDayPoint[] }) {
   const totalAvances = serie.reduce((s, d) => s + d.avances, 0);
@@ -40,7 +38,7 @@ export function RendimientoOndaWidget({ serie }: { serie: TeamDayPoint[] }) {
         </span>
         <span className="inline-flex items-center gap-1">
           <span className="size-2 rounded-full bg-emerald-600" />
-          <strong className="text-emerald-700">{totalHechas}</strong> cierres
+          <strong className="text-emerald-700">{totalHechas}</strong> cierres del período
         </span>
         <span className="inline-flex items-center gap-1">
           <span className="size-2 rounded-full bg-red-700" />
@@ -99,73 +97,69 @@ export function ApexEstadoWidget({
   );
 }
 
-function pctTone(v: number) {
-  if (v >= 80) return "text-emerald-700";
-  if (v >= 50) return "text-amber-700";
-  return "text-red-700";
-}
-
-/** Comparativa de rendimiento por plazo de tarea (diaria / semanal / mensual). */
-export function ComparativaRendimientoWidget({ rows }: { rows: ComparativaDev[] }) {
-  const [metric, setMetric] = useState<ComparativaMetricKey>("cumplimiento");
-  const activo = COMPARATIVA_METRICS.find((m) => m.key === metric) || COMPARATIVA_METRICS[0];
-
-  // Cumplimiento ponderado por asignaciones (no promedio simple entre personas).
-  const totales = (["Diaria", "Semanal", "Mensual", "Sin fechas"] as const)
-    .map((plazo) => {
-      let total = 0;
-      let completadas = 0;
-      for (const r of rows) {
-        const c = r.categorias[plazo];
-        if (!c || c.total <= 0) continue;
-        total += c.total;
-        completadas += c.completadas;
-      }
-      return {
-        plazo,
-        total,
-        cumplimiento: total ? Math.round((completadas / total) * 100) : 0,
-      };
-    })
-    .filter((t) => t.total > 0 || t.plazo !== "Sin fechas");
+export function ComparativaRendimientoWidget({ rows, corte }: { rows: AssigneeMetric[]; corte: string }) {
+  const plazoId = useId();
+  const [plazo, setPlazo] = useState<CategoriaPlazo | "todas">("todas");
+  const personas = rows.flatMap((row) => {
+    const datos = plazo === "todas" ? row : row.porPlazo?.[plazo];
+    if (!datos?.total) return [];
+    return [{ ...datos, Per_Cod: row.Per_Cod, Nombre: row.Nombre }];
+  }).sort((a, b) =>
+    b.total - a.total || a.Nombre.localeCompare(b.Nombre, APP_LOCALE) || a.Per_Cod - b.Per_Cod,
+  );
 
   return (
-    <div className="flex h-full min-h-0 flex-col gap-2 overflow-hidden">
-      <div className="flex shrink-0 flex-wrap items-center gap-1">
-        {COMPARATIVA_METRICS.map((m) => (
-          <button
-            key={m.key}
-            type="button"
-            onClick={() => setMetric(m.key)}
-            title={m.hint}
-            className={cn(
-              "rounded-full border px-2 py-0.5 text-[10px] font-bold transition-colors",
-              metric === m.key
-                ? "border-sky-600 bg-sky-600 text-white"
-                : "border-border bg-muted/40 text-muted-foreground hover:text-foreground"
-            )}
+    <div className="flex h-full min-h-0 flex-col gap-3">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
+        <p className="text-xs text-muted-foreground">
+          Finalizadas al <time dateTime={corte}>{corte}</time> sobre el total asignado
+        </p>
+        <div className="flex items-center gap-2 text-xs font-medium">
+          <label htmlFor={plazoId}>Plazo</label>
+          <Select
+            id={plazoId}
+            className="w-auto"
+            value={plazo}
+            onChange={(event) => setPlazo(event.target.value as typeof plazo)}
           >
-            {m.label}
-          </button>
-        ))}
-      </div>
-      <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-0.5 text-[10px] text-muted-foreground">
-        {totales.map((t) => (
-          <span key={t.plazo} className="inline-flex items-center gap-1">
-            <strong className={t.total ? "text-foreground" : ""}>{t.plazo}</strong>
-            {t.total} asig.
-            {t.total > 0 && (
-              <span className={cn("font-bold", pctTone(t.cumplimiento))}>{t.cumplimiento}%</span>
-            )}
-          </span>
-        ))}
-        <span className="text-muted-foreground/80">· {activo.hint}</span>
-      </div>
-      <div className="relative min-h-0 flex-1">
-        <div className="absolute inset-0">
-          <PlazoComparativaChart rows={rows} metric={metric} height="100%" />
+            <option value="todas">Todas</option>
+            {CATEGORIAS_PLAZO.map((categoria) => (
+              <option key={categoria} value={categoria}>{PLAZOS_LABELS[categoria]}</option>
+            ))}
+          </Select>
         </div>
       </div>
+      {personas.length ? (
+        <ul
+          role="list"
+          aria-label="Tareas finalizadas por persona"
+          tabIndex={0}
+          className="min-h-0 flex-1 space-y-3 overflow-y-auto pr-2 focus-visible:outline focus-visible:-outline-offset-1 focus-visible:outline-ring"
+        >
+          {personas.map((persona) => {
+            const proporcion = persona.completadas / persona.total;
+            return (
+              <li key={persona.Per_Cod} className="space-y-1.5">
+                <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 text-sm">
+                  <span className="min-w-0 break-words font-medium">{persona.Nombre}</span>
+                  <span className="text-xs tabular-nums text-muted-foreground">
+                    {persona.completadas} de {persona.total} finalizadas
+                    {" · "}
+                    <strong className="text-foreground">{formatoCumplimiento.format(proporcion)}</strong>
+                  </span>
+                </div>
+                <div aria-hidden="true" className="h-2 overflow-hidden rounded-full bg-secondary">
+                  <div className="h-full rounded-full bg-emerald-600" style={{ width: `${proporcion * 100}%` }} />
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      ) : (
+        <p className="flex min-h-0 flex-1 items-center justify-center text-sm text-muted-foreground">
+          Sin tareas asignadas
+        </p>
+      )}
     </div>
   );
 }
