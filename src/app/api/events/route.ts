@@ -38,7 +38,8 @@ export async function GET(req: NextRequest) {
         }
       };
 
-      for (const past of listRecentEvents(15)) {
+      const recent = listRecentEvents(80).filter((event) => eventVisibleToSession(event, session));
+      for (const past of recent.slice(0, 15).reverse()) {
         send(past);
       }
 

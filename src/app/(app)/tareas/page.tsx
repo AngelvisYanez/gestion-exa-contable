@@ -38,6 +38,7 @@ import { DatePicker } from "@/components/ui/date-picker";
 import { Progress } from "@/components/ui/progress";
 import { Select } from "@/components/ui/select";
 import { RichTextEditor } from "@/components/ui/rich-text-editor";
+import { adjuntosEnEditor, fuenteMenciones, subirAdjuntoEditor, type AdjuntoEditor } from "@/components/tareas/adjuntos-editor";
 import { plainTextFromHtml } from "@/components/ui/rich-text";
 import { AvanceDialog } from "@/components/tareas/avance-dialog";
 import { TareaProyectoSelect } from "@/components/tareas/tarea-proyecto-select";
@@ -53,8 +54,6 @@ import {
   evidenciaLabel,
   isAllowedEvidenciaFile,
 } from "@/lib/evidencia-files";
-
-const UPLOAD_BATCH = 20;
 
 export default function TareasPage() {
   const { user } = useAuth();
@@ -91,7 +90,10 @@ export default function TareasPage() {
   const [formPer, setFormPer] = useState("");
   const [formError, setFormError] = useState("");
   const [formSaving, setFormSaving] = useState(false);
+  const [formUploads, setFormUploads] = useState(0);
   const [formFotos, setFormFotos] = useState<File[]>([]);
+  const pastedAttachments = useRef(new Map<string, AdjuntoEditor>());
+  const manualAttachments = useRef(new WeakMap<File, AdjuntoEditor>());
   const [cols, setCols] = useState<Array<{ Per_Cod: number; Nombre: string; Rol?: string }>>([]);
   const fotoRef = useRef<HTMLInputElement>(null);
   const loadRequest = useRef(0);
@@ -188,6 +190,9 @@ export default function TareasPage() {
     setFormStandby(false);
     setFormPer("");
     setFormFotos([]);
+    setFormUploads(0);
+    pastedAttachments.current = new Map();
+    manualAttachments.current = new WeakMap();
     setFormError("");
   };
 
@@ -225,6 +230,7 @@ export default function TareasPage() {
   }, [loadCols]);
 
   const crearTarea = async () => {
+    if (formUploads) return;
     if (!formTitulo.trim()) {
       setFormError("El titulo es obligatorio.");
       return;
@@ -232,6 +238,15 @@ export default function TareasPage() {
     setFormSaving(true);
     setFormError("");
     try {
+      const adjuntosTemporales = adjuntosEnEditor(formDesc, pastedAttachments.current.values());
+      for (const file of formFotos) {
+        let adjunto = manualAttachments.current.get(file);
+        if (!adjunto) {
+          adjunto = await subirAdjuntoEditor(file);
+          manualAttachments.current.set(file, adjunto);
+        }
+        adjuntosTemporales.push(adjunto.ruta);
+      }
       const res = await fetch("/api/tareas", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -241,6 +256,7 @@ export default function TareasPage() {
           empCod,
           titulo: formTitulo,
           descripcion: formDesc,
+          adjuntosTemporales,
           prioridad: formPrio,
           complejidad: formComplejidad,
           proyecto: formProyecto,
@@ -250,36 +266,7 @@ export default function TareasPage() {
         }),
       });
       const j = await res.json();
-      if (!j.success) throw new Error(j.message || "No se pudo crear");
-      const tarCod = Number(j.tarea?.Tar_Cod || 0);
-
-      if (tarCod > 0 && formFotos.length) {
-        const adjuntos: string[] = [];
-        for (let i = 0; i < formFotos.length; i += UPLOAD_BATCH) {
-          const batch = formFotos.slice(i, i + UPLOAD_BATCH);
-          const fd = new FormData();
-          fd.append("Tar_Cod", String(tarCod));
-          for (const f of batch) fd.append("files", f);
-          const up = await fetch("/api/evidencias", { method: "POST", body: fd });
-          const uj = await up.json();
-          if (!up.ok || !uj.success) throw new Error(uj.message || "Tarea creada, pero fallaron las fotos");
-          for (const a of uj.adjuntos || []) adjuntos.push(a.ruta as string);
-        }
-        if (adjuntos.length) {
-          const att = await fetch("/api/tareas", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              action: "attach_evidencias",
-              Ses_Dat_Dis: db,
-              Tar_Cod: tarCod,
-              adjuntos,
-            }),
-          });
-          const aj = await att.json();
-          if (!att.ok || !aj.success) throw new Error(aj.message || "No se vincularon las evidencias");
-        }
-      }
+      if (!res.ok || !j.success) throw new Error(j.message || "No se pudo crear");
 
       resetForm();
       setFormOpen(false);
@@ -670,10 +657,10 @@ export default function TareasPage() {
         <Dialog
           open={formOpen}
           onOpenChange={(open) => {
+            if (!open && formSaving) return;
             setFormOpen(open);
             if (!open) {
-              setFormError("");
-              setFormSaving(false);
+              resetForm();
             }
           }}
         >
@@ -682,7 +669,6 @@ export default function TareasPage() {
               <DialogTitle>Nueva tarea</DialogTitle>
               <DialogDescription>
                 Crea e indica complejidad.
-                {canEdit && " Tambien puedes adjuntar archivos de contexto."}
                 {canAssign && " Opcionalmente asigna a un miembro del equipo."}
               </DialogDescription>
             </DialogHeader>
@@ -706,7 +692,15 @@ export default function TareasPage() {
                   value={formDesc}
                   onChange={setFormDesc}
                   disabled={formSaving}
-                  placeholder="Describe la tarea con formato (negrita, listas, enlaces...)"
+                  placeholder="Describe la tarea, pega archivos o escribe @ para mencionar a alguien."
+                  mentionSource={fuenteMenciones()}
+                  uploadFile={async (file) => {
+                    const attachments = pastedAttachments.current;
+                    const adjunto = await subirAdjuntoEditor(file);
+                    attachments.set(adjunto.ruta, adjunto);
+                    return adjunto;
+                  }}
+                  onUploadStateChange={setFormUploads}
                 />
               </div>
               <TareaProyectoSelect
@@ -840,10 +834,10 @@ export default function TareasPage() {
               </div>}
             </div>
             <DialogFooter>
-              <Button type="button" variant="ghost" onClick={() => setFormOpen(false)} disabled={formSaving}>
+              <Button type="button" variant="ghost" onClick={() => { resetForm(); setFormOpen(false); }} disabled={formSaving}>
                 Cancelar
               </Button>
-              <Button type="button" onClick={() => void crearTarea()} disabled={formSaving}>
+              <Button type="button" onClick={() => void crearTarea()} disabled={formSaving || formUploads > 0}>
                 {formSaving ? (
                   <>
                     <Loader2 className="animate-spin" />

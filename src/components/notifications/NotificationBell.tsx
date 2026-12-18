@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState, type ComponentType } from "react"
 import {
   ArrowRight,
   ArrowRightLeft,
+  AtSign,
   Bell,
   CalendarClock,
   CheckCheck,
@@ -41,6 +42,8 @@ function visualFor(n: AppNotification): Visual {
     return { icon: CheckCircle2, tone: "bg-emerald-100 text-emerald-700" };
   }
   switch (n.type) {
+    case "tarea_mencion":
+      return { icon: AtSign, tone: "bg-sky-100 text-sky-700" };
     case "tarea_asignada":
     case "ticket_asignado":
       return { icon: UserPlus, tone: "bg-sky-100 text-sky-700" };

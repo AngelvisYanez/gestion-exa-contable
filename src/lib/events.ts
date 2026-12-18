@@ -5,6 +5,7 @@ export type AppEventType =
   | "tarea_asignada"
   | "ticket_asignado"
   | "tarea_actualizada"
+  | "tarea_mencion"
   | "avance_registrado"
   | "estado_cambiado"
   | "brief_generado"
@@ -147,6 +148,7 @@ export function eventVisibleToSession(
   session: { role: string; perCod?: number; usuCod?: number }
 ): boolean {
   if (event.type === "heartbeat") return true;
+  if (event.type === "tarea_mencion") return !!event.usuCod && event.usuCod === session.usuCod;
   if (session.role === "manager" || session.role === "atencion") return true;
 
   const hasTarget =

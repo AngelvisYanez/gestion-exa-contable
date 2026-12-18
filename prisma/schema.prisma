@@ -219,6 +219,16 @@ model aud_tareas_avances {
   @@index([Usu_Cod])
 }
 
+/// Acceso de lectura dado por una mención. Ava_Cod = 0 identifica la descripción de la tarea.
+model aud_tareas_menciones {
+  Tar_Cod Int
+  Usu_Cod Int
+  Ava_Cod Int @default(0)
+
+  @@id([Tar_Cod, Ava_Cod, Usu_Cod])
+  @@index([Tar_Cod, Usu_Cod], map: "ix_tarea_mencion_usuario")
+}
+
 // -----------------------------------------------------------------------------
 // Dominio: monitoreo (ExaMonitor)
 // Flags TinyInt 0/1 se modelan como Int para no romper comparaciones num?ricas

@@ -19,6 +19,8 @@ import {
 } from "@/lib/tareas";
 import { ticketScopeForSession } from "@/lib/ticket-scope";
 import { estadoTrasAvance } from "@/lib/standby";
+import { contenidoAvanceTarea, MencionInvalidaError, publicarMenciones, validarMenciones } from "@/lib/tarea-menciones";
+import { puedeLeerPorMencion } from "@/lib/tarea-lectores-mencion";
 import {
   findTicketAsignado,
   kanbanToTicketEstado,
@@ -60,11 +62,12 @@ export async function GET(req: NextRequest) {
     const detalleCod = parseInt(sp.get("detalle") || "0", 10);
     if (detalleCod > 0) {
       const propias = perCod > 0 ? await listTareas(db, { perCod }) : [];
+      let soloLectura = false;
       if (!supervisa && !propias.some((t) => t.Tar_Cod === detalleCod)) {
-        return NextResponse.json(
-          { success: false, message: "Esa tarea no esta asignada a ti." },
-          { status: 403 }
-        );
+        soloLectura = hasRolePermission(session, "tareas.ver") && await puedeLeerPorMencion(db, detalleCod, session.usuCod);
+        if (!soloLectura) {
+          return NextResponse.json({ success: false, message: "No tienes acceso a esa tarea." }, { status: 403 });
+        }
       }
       const capturasDias = parseInt(sp.get("capturas_dias") || "7", 10);
       const capturasDesde = sp.get("capturas_desde") || sp.get("desde") || null;
@@ -83,6 +86,7 @@ export async function GET(req: NextRequest) {
         success: true,
         db,
         can_view_capturas: supervisa,
+        solo_lectura_por_mencion: soloLectura,
         ...detalle,
       });
     }
@@ -345,8 +349,10 @@ export async function POST(req: NextRequest) {
       // Si el avance cierra la tarea (100%) no se toca el plazo: la tarea queda finalizada.
       const enStandby = notaStandby.length > 0 && porcentaje < 100;
       const plazoAnterior = enStandby ? await leerPlazoTarea(db, tarCod) : null;
+      const mencion = await validarMenciones(db, session.usuCod, contenidoAvanceTarea(body.realizado ?? body.descripcion));
       const descripcion = descripcionAvanceDesdeBody(body, tarCod, apoyo, {
         plazoAnterior,
+        realizadoValidado: mencion.texto,
       });
       if (!descripcion.trim()) {
         return NextResponse.json(
@@ -359,6 +365,7 @@ export async function POST(req: NextRequest) {
         porcentaje,
         descripcion,
         usuCod: session.usuCod || undefined,
+        lectoresMencion: mencion.lectores,
       });
       if (enStandby) {
         // Standby: la tarea pasa a estado Standby (en pausa) y se queda sin fecha de fin.
@@ -368,6 +375,7 @@ export async function POST(req: NextRequest) {
         await salirDeStandby(db, tarCod);
       }
       const ctxAv = await tareaContexto(db, tarCod);
+      publicarMenciones(db, tarCod, session, mencion.destinatarios, ctxAv, true);
       publishEvent({
         type: "avance_registrado",
         title: res.porcentaje >= 100 ? "Tarea completada" : "Avance registrado",
@@ -393,6 +401,8 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ success: false, message: "Accion no permitida" }, { status: 400 });
   } catch (err) {
     const mensaje = err instanceof Error ? err.message : "Error";
-    return NextResponse.json({ success: false, message: mensaje }, { status: err instanceof TicketAvanceError ? err.status : 500 });
+    return NextResponse.json({ success: false, message: mensaje }, {
+      status: err instanceof TicketAvanceError ? err.status : err instanceof MencionInvalidaError ? 400 : 500,
+    });
   }
 }

@@ -258,7 +258,10 @@ export function TareaDetalleDialog({
   // Capturas y brief dependen del permiso de monitoreo; editar y asignar, de sus permisos.
   const isManager = hasRolePermission(user, "monitoreo.ver");
   const canDesk = user?.role !== "developer";
-  const [data, setData] = useState<(TareaDetalle & { can_view_capturas?: boolean }) | null>(null);
+  const [data, setData] = useState<(TareaDetalle & {
+    can_view_capturas?: boolean;
+    solo_lectura_por_mencion?: boolean;
+  }) | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [tab, setTab] = useState("detalle");
@@ -297,7 +300,7 @@ export function TareaDetalleDialog({
       .then((j) => {
         if (cancel) return;
         if (!j.success) throw new Error(j.message || "No se pudo cargar el detalle");
-        setData(j as TareaDetalle & { can_view_capturas?: boolean });
+        setData(j);
       })
       .catch((e) => !cancel && setError(e instanceof Error ? e.message : "Error"))
       .finally(() => !cancel && setLoading(false));
@@ -337,14 +340,15 @@ export function TareaDetalleDialog({
   const ticketsVinculados = data?.tickets_vinculados?.length
     ? data.tickets_vinculados
     : (tarea?.Tickets_Vinculados || []);
-  const canEdit = hasRolePermission(user, "tareas.editar") && (canDesk || (user?.role === "developer" &&
+  const soloLectura = data?.solo_lectura_por_mencion === true;
+  const canEdit = !soloLectura && hasRolePermission(user, "tareas.editar") && (canDesk || (user?.role === "developer" &&
     !!user.usuCod && user.usuCod > 0 &&
     Number(t?.Usu_Creador ?? tarea?.Usu_Creador) === user.usuCod));
-  const canDelete = hasRolePermission(user, "tareas.eliminar");
-  const canAvance = hasRolePermission(user, "tareas.avance");
+  const canDelete = !soloLectura && hasRolePermission(user, "tareas.eliminar");
+  const canAvance = !!data && !soloLectura && hasRolePermission(user, "tareas.avance");
   const asignadoSinPersona =
     (estadoActual === "Asignado" || estadoActual === "En Proceso") && asignados.length === 0;
-  const canViewCapturas = isManager || data?.can_view_capturas === true;
+  const canViewCapturas = !soloLectura && (isManager || data?.can_view_capturas === true);
 
   const timeline = useMemo<TimelineItem[]>(() => {
     const items: TimelineItem[] = [];
@@ -416,6 +420,7 @@ export function TareaDetalleDialog({
           <DialogHeader className="space-y-2 text-left">
             <div className="flex flex-wrap items-center gap-2 pr-8">
               <span className="font-mono text-xs text-muted-foreground">#{tarea?.Tar_Cod}</span>
+              {soloLectura && <Badge variant="outline">Solo lectura</Badge>}
               <PrioridadBadge prioridad={t?.Tar_Prioridad ?? tarea?.Tar_Prioridad ?? "Media"} />
               {proyecto && (
                 <Badge variant="outline">Proyecto: {TAREA_PROYECTOS[proyecto]}</Badge>

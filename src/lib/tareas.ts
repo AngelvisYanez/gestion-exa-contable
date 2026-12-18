@@ -1,3 +1,4 @@
+import type { Prisma } from "@prisma/client";
 import { getPrisma, sanitizeDbDis } from "./db";
 import { toPublicCaptureUrl } from "./captures";
 import { tasksDbDis, tasksEmpCod } from "./empresa";
@@ -27,6 +28,7 @@ import {
   syncAllHorarios,
 } from "./monitoreo-horario";
 import { esTareaProyecto, type TareaProyecto } from "./tarea-proyectos";
+import { agregarLectoresMencion, asegurarLectoresMencion, reemplazarLectoresDescripcion } from "./tarea-lectores-mencion";
 
 const COMPLEJIDADES = new Set(["Baja", "Media", "Alta", "Muy alta"]);
 
@@ -600,6 +602,8 @@ export async function createTarea(
     usuCreador?: number;
     perCodAsignar?: number;
     adjuntos?: string[];
+    prepararAdjuntos?: (tarCod: number) => { descripcion: string; adjuntos: string[] };
+    lectoresMencion?: number[];
   }
 ) {
   const hasComplejidad = await ensureTareaComplejidadColumn(dbDis);
@@ -615,7 +619,7 @@ export async function createTarea(
     .map((r) => String(r || "").trim())
     .filter((r) => r.startsWith("gestion/adjuntos/monitoreo/evidencias/"));
   const descripcionRaw = data.descripcion?.trim() ? data.descripcion.trim() : "";
-  const descripcion = buildTareaDescripcion(descripcionRaw, adjuntos) || null;
+  let descripcion = buildTareaDescripcion(descripcionRaw, adjuntos) || null;
   const prioridad = data.prioridad || "Media";
   const fechaInicio = data.fechaInicio ? new Date(data.fechaInicio) : new Date();
   const estado = estadoParaPersistir(data.estado || "Pendiente");
@@ -627,6 +631,7 @@ export async function createTarea(
     const ok = await isAsignableTeamMember(dbDis, data.perCodAsignar);
     if (!ok) throw new AsignacionInvalidaError();
   }
+  if (data.lectoresMencion?.length) await asegurarLectoresMencion(dbDis);
 
   // LAST_INSERT_ID() pertenece a la conexion MySQL: insertar y leerlo en la misma transaccion.
   // Raw SQL evita fallos de Prisma create con el charset latin1 legado de EXA.
@@ -667,6 +672,13 @@ export async function createTarea(
     );
     const tarCod = Number(inserted?.[0]?.id || 0);
     if (!tarCod) throw new Error("No se pudo obtener Tar_Cod de la tarea creada");
+
+    if (data.prepararAdjuntos) {
+      const preparados = data.prepararAdjuntos(tarCod);
+      descripcion = buildTareaDescripcion(preparados.descripcion, [...new Set([...adjuntos, ...preparados.adjuntos])]) || null;
+      await tx.$executeRawUnsafe("UPDATE aud_tareas SET Tar_Descripcion = ? WHERE Tar_Cod = ?", descripcion, tarCod);
+    }
+    if (data.lectoresMencion?.length) await agregarLectoresMencion(tx, tarCod, data.lectoresMencion);
 
     if (proyecto) {
       await tx.$executeRawUnsafe(
@@ -783,22 +795,22 @@ export async function attachEvidenciasTarea(dbDis: string, tarCod: number, rutas
     .filter((r) => r.startsWith(adjPrefix) && r.includes(`tar_${tarCod}_`));
   if (!nuevos.length) return { ok: true, adjuntos: [] as string[] };
 
-  const [row] = await prisma.$queryRawUnsafe<Array<{ Tar_Descripcion: string | null }>>(
-    `SELECT CONVERT(Tar_Descripcion USING utf8mb4) AS Tar_Descripcion
-     FROM aud_tareas WHERE Tar_Cod = ? AND Tar_Est = 'A' LIMIT 1`,
-    tarCod
-  );
-  if (!row) throw new Error("Tarea no encontrada");
-
-  const parsed = parseAvanceDescripcion(row.Tar_Descripcion);
-  const merged = Array.from(new Set([...parsed.adjuntos, ...nuevos]));
-  const next = buildTareaDescripcion(parsed.realizado, merged);
-  await prisma.$executeRawUnsafe(
-    `UPDATE aud_tareas SET Tar_Descripcion = ? WHERE Tar_Cod = ? AND Tar_Est = 'A'`,
-    next,
-    tarCod
-  );
-  return { ok: true, adjuntos: merged };
+  return prisma.$transaction(async (tx) => {
+    const [row] = await tx.$queryRawUnsafe<Array<{ Tar_Descripcion: string | null }>>(
+      `SELECT CONVERT(Tar_Descripcion USING utf8mb4) AS Tar_Descripcion
+       FROM aud_tareas WHERE Tar_Cod = ? AND Tar_Est = 'A' FOR UPDATE`,
+      tarCod
+    );
+    if (!row) throw new Error("Tarea no encontrada");
+    const parsed = parseAvanceDescripcion(row.Tar_Descripcion);
+    const adjuntos = [...new Set([...parsed.adjuntos, ...nuevos])];
+    await tx.$executeRawUnsafe(
+      `UPDATE aud_tareas SET Tar_Descripcion = ? WHERE Tar_Cod = ? AND Tar_Est = 'A'`,
+      buildTareaDescripcion(parsed.realizado, adjuntos),
+      tarCod
+    );
+    return { ok: true, adjuntos };
+  });
 }
 
 export async function updateTarea(
@@ -817,7 +829,8 @@ export async function updateTarea(
     apoyoPerCod?: number | null;
     /** Si se envía, reemplaza las evidencias de la descripción (lista completa de rutas). */
     adjuntos: string[];
-  }>
+  }>,
+  opciones: { descripcionAnterior?: string | null; lectoresMencion?: number[] } = {}
 ) {
   const hasComplejidad = await ensureTareaComplejidadColumn(dbDis);
   const hasApoyo = await ensureTareaApoyoColumn(dbDis);
@@ -948,10 +961,22 @@ export async function updateTarea(
   }
 
   params.push(tarCod);
-  await prisma.$executeRawUnsafe(
-    `UPDATE aud_tareas SET ${sets.join(", ")} WHERE Tar_Cod = ? AND Tar_Est = 'A'`,
-    ...params
-  );
+  const sql = `UPDATE aud_tareas SET ${sets.join(", ")} WHERE Tar_Cod = ? AND Tar_Est = 'A'`;
+  if (opciones.descripcionAnterior !== undefined) {
+    if (opciones.lectoresMencion) await asegurarLectoresMencion(dbDis);
+    await prisma.$transaction(async (tx) => {
+      const [tarea] = await tx.$queryRawUnsafe<Array<{ descripcion: string | null }>>(
+        `SELECT CONVERT(Tar_Descripcion USING utf8mb4) AS descripcion
+         FROM aud_tareas WHERE Tar_Cod = ? AND Tar_Est = 'A' FOR UPDATE`,
+        tarCod
+      );
+      if (!tarea || tarea.descripcion !== opciones.descripcionAnterior) throw new TareaDescripcionEnConflictoError();
+      await tx.$executeRawUnsafe(sql, ...params);
+      if (opciones.lectoresMencion) await reemplazarLectoresDescripcion(tx, tarCod, opciones.lectoresMencion);
+    });
+  } else {
+    await prisma.$executeRawUnsafe(sql, ...params);
+  }
   if (patch.estado === "Finalizada") {
     // Tarea finalizada al 100%: resuelve el ticket vinculado, si lo hay.
     await resolverTicketsDeTarea(tarCod);
@@ -965,6 +990,12 @@ export async function updateTarea(
     ...(patch.proyecto !== undefined ? { Tar_Proyecto: patch.proyecto } : {}),
     ...(patch.apoyoPerCod !== undefined ? { Tar_Apoyo_Per_Cod: patch.apoyoPerCod } : {}),
   };
+}
+
+export class TareaDescripcionEnConflictoError extends Error {
+  constructor() {
+    super("La descripción cambió mientras guardabas. Recarga la tarea antes de volver a guardar.");
+  }
 }
 
 /** Baja lógica: la tarea deja de listarse (Tar_Est = I) y se desasignan los responsables activos. */
@@ -992,13 +1023,13 @@ export async function deleteTarea(dbDis: string, tarCod: number) {
 
 export async function registrarAvance(
   dbDis: string,
-  opts: { tarCod: number; usuCod?: number; descripcion?: string; porcentaje: number }
+  opts: { tarCod: number; usuCod?: number; descripcion?: string; porcentaje: number; lectoresMencion?: number[] }
 ) {
   const prisma = getPrisma(dbDis);
   const pct = Math.max(0, Math.min(100, opts.porcentaje));
   const ahora = new Date();
   // Raw SQL: en EXA Ava_Descripcion vuelve como bytes y Prisma falla al mapear el registro creado
-  await prisma.$executeRawUnsafe(
+  const guardarAvance = (tx: Prisma.TransactionClient) => tx.$executeRawUnsafe(
     `INSERT INTO aud_tareas_avances (Tar_Cod, Usu_Cod, Ava_Descripcion, Ava_Porcentaje, Ava_Fecha, Ava_Est)
      VALUES (?, ?, ?, ?, ?, 'A')`,
     opts.tarCod,
@@ -1007,6 +1038,19 @@ export async function registrarAvance(
     pct,
     ahora
   );
+  if (opts.lectoresMencion?.length) {
+    const lectores = opts.lectoresMencion;
+    await asegurarLectoresMencion(dbDis);
+    await prisma.$transaction(async (tx) => {
+      await guardarAvance(tx);
+      const [avance] = await tx.$queryRawUnsafe<Array<{ id: bigint | number }>>("SELECT LAST_INSERT_ID() AS id");
+      const avaCod = Number(avance?.id || 0);
+      if (!avaCod) throw new Error("No se pudo obtener el identificador del avance.");
+      await agregarLectoresMencion(tx, opts.tarCod, lectores, avaCod);
+    });
+  } else {
+    await guardarAvance(prisma);
+  }
 
   let tickets_resueltos: Array<{ Tic_Cod: number; Db: string }> = [];
   if (pct >= 100) {
@@ -1036,11 +1080,11 @@ export function descripcionAvanceDesdeBody(
   body: Record<string, unknown>,
   tarCod: number,
   apoyo: string | null = null,
-  opciones: { plazoAnterior?: string | null } = {}
+  opciones: { plazoAnterior?: string | null; realizadoValidado?: string } = {}
 ): string {
   const str = (v: unknown, max: number) => String(v ?? "").slice(0, max);
   const list = (v: unknown) => (Array.isArray(v) ? v.map((x) => String(x ?? "").trim()).filter(Boolean) : []);
-  const realizado = str(body.realizado ?? body.descripcion, 4000);
+  const realizado = opciones.realizadoValidado ?? str(body.realizado ?? body.descripcion, 4000);
   const adjPrefix = `gestion/adjuntos/monitoreo/evidencias/`;
   const adjuntos = list(body.adjuntos)
     .filter((r) => r.startsWith(adjPrefix) && !r.includes("..") && r.split("/").pop()?.startsWith(`tar_${tarCod}_`))

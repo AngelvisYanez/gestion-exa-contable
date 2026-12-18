@@ -280,7 +280,7 @@ function evidenciaNombre(refCod: number, filename: string, kind: "tar" | "tic") 
       .replace(/\.{2,}/g, "_")
       .replace(/^_+|_+$/g, "")
       .slice(0, 48) || "archivo";
-  const suffix = kind === "tic" ? `_${randomUUID()}` : "";
+  const suffix = `_${randomUUID()}`;
   return { ext, nombre: `${kind}_${refCod}_${horaHisZona()}${suffix}_${base}.${ext}` };
 }
 

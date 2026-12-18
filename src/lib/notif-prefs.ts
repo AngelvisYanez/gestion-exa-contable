@@ -22,6 +22,11 @@ export const NOTIF_EVENT_OPTIONS: Array<{
     description: "Asignacion de tickets al equipo",
   },
   {
+    type: "tarea_mencion",
+    label: "Mención en una tarea",
+    description: "Cuando alguien te menciona con @ en una tarea o un avance",
+  },
+  {
     type: "tarea_creada",
     label: "Tarea creada",
     description: "Altas de tareas nuevas (encargados)",
@@ -61,6 +66,7 @@ export const DEFAULT_NOTIF_PREFS: NotifPrefs = {
   sound: false,
   types: {
     tarea_asignada: true,
+    tarea_mencion: true,
     ticket_asignado: true,
     tarea_creada: true,
     avance_registrado: true,

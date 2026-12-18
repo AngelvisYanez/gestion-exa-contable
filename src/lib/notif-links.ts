@@ -19,7 +19,7 @@ export type NotificationTarget = {
   kind: "tarea" | "ticket";
 };
 
-type LinkableEvent = Pick<AppEvent, "kind" | "tarCod" | "ticCod" | "db" | "sinEnlace">;
+type LinkableEvent = Pick<AppEvent, "kind" | "tarCod" | "ticCod" | "db" | "sinEnlace"> & { type?: AppEvent["type"] };
 
 export function eventKind(e: Pick<AppEvent, "kind" | "tarCod" | "ticCod">): "tarea" | "ticket" | null {
   if (e.kind === "ticket" && e.ticCod) return "ticket";
@@ -45,6 +45,10 @@ export function notificationTarget(e: LinkableEvent, user: Actor): NotificationT
 
   if (kind === "tarea" && e.tarCod) {
     const qs = new URLSearchParams({ detalle: String(e.tarCod) });
+    if (e.type === "tarea_mencion") {
+      if (!hasRolePermission(user, "tareas.ver")) return null;
+      return { href: `/tareas?${qs}`, label: `Ver tarea #${e.tarCod}`, kind: "tarea" };
+    }
     const path = general && hasRolePermission(user, "tareas.ver") ? "/tareas" : "/mis-tareas";
     return { href: `${path}?${qs}`, label: `Ver tarea #${e.tarCod}`, kind: "tarea" };
   }

@@ -11,8 +11,12 @@ import { developerUpdatePermission } from "@/lib/tarea-permissions";
 import { esTareaProyecto, type TareaProyecto } from "@/lib/tarea-proyectos";
 import { estadoTrasAvance } from "@/lib/standby";
 import { hasRolePermission } from "@/lib/auth/role-permissions";
+import { AdjuntoTemporalError, prepareTareaDrafts } from "@/lib/tarea-adjuntos-temporales";
+import { contenidoAvanceTarea, descripcionDeTarea, MencionInvalidaError, publicarMenciones, validarMenciones } from "@/lib/tarea-menciones";
+import { puedeLeerPorMencion } from "@/lib/tarea-lectores-mencion";
 import {
   AsignacionInvalidaError,
+  TareaDescripcionEnConflictoError,
   attachEvidenciasTarea,
   createTarea,
   deleteTarea,
@@ -65,12 +69,15 @@ export async function GET(req: NextRequest) {
 
     const detalleCod = parseInt(sp.get("detalle") || "0", 10);
     if (detalleCod > 0) {
+      let soloLectura = false;
       if (session.role === "developer") {
         const access = await developerAccess(db, detalleCod, session);
         if (!access?.isCreator && !access?.isAssigned) {
-          return NextResponse.json({ success: false, message: "Tarea no encontrada" }, { status: 404 });
+          soloLectura = !!access && await puedeLeerPorMencion(db, detalleCod, session.usuCod);
+          if (!soloLectura) return NextResponse.json({ success: false, message: "Tarea no encontrada" }, { status: 404 });
         }
       }
+      const canViewCapturas = !soloLectura && hasRolePermission(session, "monitoreo.ver");
       const capturasDias = parseInt(sp.get("capturas_dias") || "7", 10);
       const capturasDesde = sp.get("capturas_desde") || sp.get("desde") || null;
       const capturasHasta = sp.get("capturas_hasta") || sp.get("hasta") || null;
@@ -78,7 +85,7 @@ export async function GET(req: NextRequest) {
         capturasDias,
         capturasDesde,
         capturasHasta,
-        includeCapturas: hasRolePermission(session, "monitoreo.ver"),
+        includeCapturas: canViewCapturas,
         capturasLimit: parseInt(sp.get("capturas_limit") || "80", 10) || 80,
       });
       if (!detalle) {
@@ -87,7 +94,8 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({
         success: true,
         db,
-        can_view_capturas: hasRolePermission(session, "monitoreo.ver"),
+        can_view_capturas: canViewCapturas,
+        solo_lectura_por_mencion: soloLectura,
         ...detalle,
       });
     }
@@ -163,9 +171,15 @@ export async function POST(req: NextRequest) {
       if (session.role === "developer" && !perCodAsignar) {
         return NextResponse.json({ success: false, message: "Tu usuario no tiene ficha en personal para asignarte la tarea." }, { status: 409 });
       }
+      const usuCreador = session.role !== "developer" && body.usuCreador
+        ? Number(body.usuCreador)
+        : session.usuCod || undefined;
+      const mencion = await validarMenciones(db, session.usuCod, String(body.descripcion ?? ""));
+      const temporales = prepareTareaDrafts(session.usuCod, mencion.texto,
+        Array.isArray(body.adjuntosTemporales) ? body.adjuntosTemporales.map(String) : []);
       const tarea = await createTarea(db, {
         titulo,
-        descripcion: body.descripcion,
+        descripcion: temporales ? "" : mencion.texto,
         prioridad: body.prioridad,
         complejidad: body.complejidad,
         proyecto: proyecto ?? undefined,
@@ -178,13 +192,18 @@ export async function POST(req: NextRequest) {
               ? "Pendiente"
               : body.estado,
         empCod,
-        usuCreador: session.role === "developer" ? session.usuCod : body.usuCreador
-          ? Number(body.usuCreador)
-          : session.usuCod || undefined,
+        usuCreador,
         perCodAsignar,
+        prepararAdjuntos: temporales?.persist,
+        lectoresMencion: mencion.lectores,
+      }).catch((error) => {
+        temporales?.rollback();
+        throw error;
       });
+      temporales?.commit();
 
       const ctx = await tareaContexto(db, tarea.Tar_Cod);
+      publicarMenciones(db, tarea.Tar_Cod, session, mencion.destinatarios, { ...ctx, titulo: tarea.Tar_Titulo });
       const autor = session?.name || "Alguien";
       if (perCodAsignar && perCodAsignar > 0) {
         publishAsignacion({
@@ -333,23 +352,41 @@ export async function POST(req: NextRequest) {
         }
       }
 
+      let perCods: number[] = [];
+      if (wantsAssign) {
+        const codigos = Array.isArray(body.asignados)
+          ? body.asignados
+          : [body.perCodAsignar != null && body.perCodAsignar !== "" ? body.perCodAsignar : body.Per_Cod];
+        perCods = codigos.map(Number).filter((n: number) => n > 0);
+      }
+
+      let descripcionAnterior: string | null | undefined;
+      let destinatarios: number[] = [];
+      let lectoresMencion: number[] | undefined;
+      if (patch.descripcion !== undefined || patch.adjuntos !== undefined) {
+        const actual = await descripcionDeTarea(db, tarCod);
+        if (!actual) return NextResponse.json({ success: false, message: "Tarea no encontrada." }, { status: 404 });
+        if (patch.descripcion !== undefined) {
+          const mencion = await validarMenciones(db, session.usuCod, patch.descripcion, actual.descripcion);
+          if (mencion.lectores && perCods.length) {
+            const asignables = new Set((await listAsignables(db)).map((user) => user.Per_Cod));
+            if (perCods.some((cod) => !asignables.has(cod))) throw new AsignacionInvalidaError();
+          }
+          patch.descripcion = mencion.texto;
+          destinatarios = mencion.destinatarios;
+          lectoresMencion = mencion.lectores;
+        }
+        descripcionAnterior = actual.descripcion;
+      }
       const antes = await tareaContexto(db, tarCod);
-      let tarea = Object.keys(patch).length ? await updateTarea(db, tarCod, patch) : { Tar_Cod: tarCod };
+      let tarea = Object.keys(patch).length
+        ? await updateTarea(db, tarCod, patch, { descripcionAnterior, lectoresMencion })
+        : { Tar_Cod: tarCod };
       const autor = session?.name || "Alguien";
 
       let asignacionPublicada = false;
       let desasignada = false;
       if (wantsAssign) {
-        let perCods: number[] = [];
-        if (Array.isArray(body.asignados)) {
-          perCods = body.asignados.map((x: unknown) => Number(x)).filter((n: number) => n > 0);
-        } else if (body.perCodAsignar != null && body.perCodAsignar !== "") {
-          const n = Number(body.perCodAsignar);
-          if (n > 0) perCods = [n];
-        } else if (body.Per_Cod != null && body.Per_Cod !== "") {
-          const n = Number(body.Per_Cod);
-          if (n > 0) perCods = [n];
-        }
         try {
           const asig = await setTareaAsignados(db, tarCod, perCods);
           tarea = { ...tarea, ...asig };
@@ -398,6 +435,7 @@ export async function POST(req: NextRequest) {
         if (patch.apoyoPerCod !== undefined) cambios.push("apoyo");
         if (desasignada) cambios.push("asignación (quedó sin responsable)");
         const despuesCtx = await tareaContexto(db, tarCod);
+        publicarMenciones(db, tarCod, session, destinatarios, despuesCtx);
         publishEvent({
           type: patch.estado ? "estado_cambiado" : "tarea_actualizada",
           title: patch.estado ? "Estado actualizado" : "Tarea actualizada",
@@ -486,8 +524,10 @@ export async function POST(req: NextRequest) {
       // Si el avance cierra la tarea (100%) no se toca el plazo: la tarea queda finalizada.
       const enStandby = notaStandby.length > 0 && porcentaje < 100;
       const plazoAnterior = enStandby ? await leerPlazoTarea(db, tarCod) : null;
+      const mencion = await validarMenciones(db, session.usuCod, contenidoAvanceTarea(body.realizado ?? body.descripcion));
       const descripcion = descripcionAvanceDesdeBody(body, tarCod, apoyo, {
         plazoAnterior,
+        realizadoValidado: mencion.texto,
       });
       const resumen = String(body.realizado ?? body.descripcion ?? "").trim();
       const res = await registrarAvance(db, {
@@ -495,6 +535,7 @@ export async function POST(req: NextRequest) {
         porcentaje,
         descripcion,
         usuCod: session?.usuCod || (body.usuCod ? Number(body.usuCod) : undefined),
+        lectoresMencion: mencion.lectores,
       });
       if (enStandby) {
         // Standby: la tarea pasa a estado Standby (en pausa) y se queda sin fecha de fin.
@@ -504,6 +545,7 @@ export async function POST(req: NextRequest) {
         await salirDeStandby(db, tarCod);
       }
       const ctxAv = await tareaContexto(db, tarCod);
+      publicarMenciones(db, tarCod, session, mencion.destinatarios, ctxAv, true);
       publishEvent({
         type: "avance_registrado",
         title: res.porcentaje >= 100 ? "Tarea completada" : "Avance registrado",
@@ -564,7 +606,11 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ success: false, message: "Accion desconocida" }, { status: 400 });
   } catch (err) {
     const mensaje = err instanceof Error ? err.message : "Error";
-    const status = err instanceof AsignacionInvalidaError ? 400 : 500;
+    const status = err instanceof TareaDescripcionEnConflictoError
+      ? 409
+      : err instanceof AsignacionInvalidaError || err instanceof MencionInvalidaError || err instanceof AdjuntoTemporalError
+        ? 400
+        : 500;
     return NextResponse.json({ success: false, message: mensaje }, { status });
   }
 }

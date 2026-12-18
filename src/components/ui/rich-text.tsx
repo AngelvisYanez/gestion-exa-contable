@@ -22,6 +22,7 @@ const ALLOWED_TAGS = [
   "blockquote",
   "code",
   "pre",
+  "span",
 ];
 
 export function sanitizeRichHtml(html?: string | null) {
@@ -34,7 +35,8 @@ export function sanitizeRichHtml(html?: string | null) {
   }
   return DOMPurify.sanitize(html, {
     ALLOWED_TAGS,
-    ALLOWED_ATTR: ["href", "target", "rel", "class", "src", "alt"],
+    ALLOWED_ATTR: ["href", "target", "rel", "class", "src", "alt", "data-mencion-usuario"],
+    ALLOW_DATA_ATTR: false,
     ALLOWED_URI_REGEXP: /^(?:(?:https?|mailto):|\/)/i,
   });
 }
@@ -62,6 +64,10 @@ export function isProbablyHtml(value?: string | null) {
   return !!value && /<\/?[a-z][\s\S]*>/i.test(value);
 }
 
+export function hasRichTextContent(clean: string) {
+  return !!plainTextFromHtml(clean) || /<img\b[^>]*\bsrc="(?:https?:\/\/|\/)[^"]+"/i.test(clean);
+}
+
 type Props = {
   html?: string | null;
   className?: string;
@@ -70,7 +76,7 @@ type Props = {
 
 export function RichTextHtml({ html, className, empty = "Sin descripcion." }: Props) {
   const clean = sanitizeRichHtml(html);
-  if (!clean || plainTextFromHtml(clean) === "") {
+  if (!hasRichTextContent(clean)) {
     return <span className="text-muted-foreground">{empty}</span>;
   }
   return (
@@ -80,6 +86,7 @@ export function RichTextHtml({ html, className, empty = "Sin descripcion." }: Pr
         "[&_ul]:list-disc [&_ul]:pl-5 [&_ol]:list-decimal [&_ol]:pl-5",
         "[&_a]:font-semibold [&_a]:text-sky-700 [&_a]:underline",
         "[&_img]:my-2 [&_img]:max-h-64 [&_img]:rounded-md [&_img]:border [&_img]:border-border",
+        "[&_[data-mencion-usuario]]:rounded [&_[data-mencion-usuario]]:bg-sky-100 [&_[data-mencion-usuario]]:px-1 [&_[data-mencion-usuario]]:font-medium [&_[data-mencion-usuario]]:text-sky-900",
         "[&_h2]:mb-1 [&_h2]:mt-2 [&_h2]:text-base [&_h2]:font-bold",
         "[&_p]:mb-2 [&_p:last-child]:mb-0",
         className

@@ -160,6 +160,7 @@ export function NotificationsProvider({ children }: { children: ReactNode }) {
         "tarea_asignada",
         "ticket_asignado",
         "tarea_actualizada",
+        "tarea_mencion",
         "avance_registrado",
         "estado_cambiado",
         "brief_generado",

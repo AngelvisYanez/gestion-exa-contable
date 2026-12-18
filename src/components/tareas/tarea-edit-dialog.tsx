@@ -18,6 +18,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
 import { RichTextEditor } from "@/components/ui/rich-text-editor";
+import { adjuntosEnEditor, fuenteMenciones, subirAdjuntoEditor, type AdjuntoEditor } from "./adjuntos-editor";
 import { useAuth } from "@/contexts/AuthContext";
 import { hasRolePermission } from "@/lib/auth/role-permissions";
 import { roleLabel } from "@/lib/auth/users";
@@ -70,11 +71,14 @@ export function TareaEditDialog({ open, tarea, detailUrl, extraBody, onClose, on
   const [fechaFin, setFechaFin] = useState("");
   const [estado, setEstado] = useState("Pendiente");
   const [perCod, setPerCod] = useState("");
+  const [perCodGuardado, setPerCodGuardado] = useState("");
   const [apoyoPerCod, setApoyoPerCod] = useState("");
   const [apoyoNombre, setApoyoNombre] = useState("");
   const [asignables, setAsignables] = useState<Asignable[]>([]);
   const [evidencias, setEvidencias] = useState<EvidenciaItem[]>([]);
   const [nuevasFotos, setNuevasFotos] = useState<File[]>([]);
+  const [pendingUploads, setPendingUploads] = useState(0);
+  const pastedAttachments = useRef(new Map<string, AdjuntoEditor>());
   const fileRef = useRef<HTMLInputElement>(null);
 
   const previews = useMemo(
@@ -90,6 +94,8 @@ export function TareaEditDialog({ open, tarea, detailUrl, extraBody, onClose, on
     setLoading(true);
     setError("");
     setNuevasFotos([]);
+    setPendingUploads(0);
+    pastedAttachments.current = new Map();
     Promise.all([
       fetch(detailUrl(tarCod)).then((r) => r.json()),
       !canAssign && !canEdit
@@ -115,7 +121,9 @@ export function TareaEditDialog({ open, tarea, detailUrl, extraBody, onClose, on
         setEstado(etiquetaEstado(t?.Tar_Estado || tarea?.Tar_Estado || "Pendiente"));
         setEvidencias(d.evidencias_iniciales || []);
         const first = d.asignados?.[0];
-        setPerCod(first?.Per_Cod ? String(first.Per_Cod) : "");
+        const responsable = first?.Per_Cod ? String(first.Per_Cod) : "";
+        setPerCod(responsable);
+        setPerCodGuardado(responsable);
         setApoyoPerCod(t?.Tar_Apoyo_Per_Cod ? String(t.Tar_Apoyo_Per_Cod) : "");
         setApoyoNombre(t?.Apoyo || "");
         setAsignables(
@@ -155,7 +163,7 @@ export function TareaEditDialog({ open, tarea, detailUrl, extraBody, onClose, on
   };
 
   const guardar = async () => {
-    if (!tarCod) return;
+    if (!tarCod || pendingUploads) return;
     if (!titulo.trim()) {
       setError("El titulo es obligatorio.");
       return;
@@ -163,7 +171,10 @@ export function TareaEditDialog({ open, tarea, detailUrl, extraBody, onClose, on
     setSaving(true);
     setError("");
     try {
-      let adjuntos = evidencias.map((e) => e.ruta);
+      let adjuntos = [...new Set([
+        ...evidencias.map((e) => e.ruta),
+        ...adjuntosEnEditor(descripcion, pastedAttachments.current.values()),
+      ])];
 
       if (nuevasFotos.length) {
         const nuevas: string[] = [];
@@ -195,7 +206,7 @@ export function TareaEditDialog({ open, tarea, detailUrl, extraBody, onClose, on
           fechaFin: fechaFin || null,
           ...(canAvance ? { estado } : {}),
           adjuntos,
-          ...(canAssign ? { perCodAsignar: perCod ? Number(perCod) : "" } : {}),
+          ...(canAssign && perCod !== perCodGuardado ? { perCodAsignar: perCod ? Number(perCod) : "" } : {}),
           ...(canEdit ? { apoyoPerCod: apoyoPerCod ? Number(apoyoPerCod) : null } : {}),
         }),
       });
@@ -214,7 +225,7 @@ export function TareaEditDialog({ open, tarea, detailUrl, extraBody, onClose, on
     <Dialog
       open={open && !!tarea}
       onOpenChange={(o) => {
-        if (!o) onClose();
+        if (!o && !saving) onClose();
       }}
     >
       <DialogContent className="max-h-[92dvh] max-w-lg overflow-y-auto">
@@ -244,10 +255,19 @@ export function TareaEditDialog({ open, tarea, detailUrl, extraBody, onClose, on
             <div className="space-y-2">
               <Label>Descripcion</Label>
               <RichTextEditor
+                key={tarCod}
                 value={descripcion}
                 onChange={setDescripcion}
                 disabled={saving}
-                placeholder="Describe la tarea con formato (negrita, listas, enlaces...)"
+                placeholder="Describe la tarea, pega archivos o escribe @ para mencionar a alguien."
+                mentionSource={fuenteMenciones(tarCod)}
+                uploadFile={tarCod ? async (file) => {
+                  const attachments = pastedAttachments.current;
+                  const adjunto = await subirAdjuntoEditor(file, tarCod);
+                  attachments.set(adjunto.ruta, adjunto);
+                  return adjunto;
+                } : undefined}
+                onUploadStateChange={setPendingUploads}
               />
             </div>
             <TareaProyectoSelect
@@ -461,7 +481,7 @@ export function TareaEditDialog({ open, tarea, detailUrl, extraBody, onClose, on
           <Button type="button" variant="ghost" onClick={onClose} disabled={saving}>
             Cancelar
           </Button>
-          <Button type="button" onClick={() => void guardar()} disabled={saving || loading}>
+          <Button type="button" onClick={() => void guardar()} disabled={saving || loading || pendingUploads > 0}>
             {saving ? (
               <>
                 <Loader2 className="animate-spin" />
