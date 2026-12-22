@@ -127,8 +127,21 @@ py -m PyInstaller --noconfirm --distpath dist --workpath build ExaMonitor.spec
 | `DATABASE_NAMES` | `exa,servicios,relavera` |
 | `CAPTURES_DIR` | Carpeta de capturas del agente (`capturas/`) |
 | `EXA_ERROR_LOG` | Carpeta/archivo de logs EXA (`exa-ofsercont/logs`) |
+| `EXA_MONOLOG_DIR` | Directorio privado con las copias de Monolog de Ofsercont y Relavera para atribuir errores a empresas |
 | `AUTH_SECRET` | Firma de sesión |
 | `EXA_MONITOR_API_KEY` | Opcional para el agente |
+
+Para activar **Empresas afectadas** en Incidencias, verifica que el Monolog de cada ERP
+registre `Emp_Cod` y `Dat_Dis`. Si el registro está desactivado, habilítalo con
+`LOG_ENABLED=true` y el nivel de errores requerido. Usa el `LOG_FILE` efectivo de
+cada instalación para configurar `EXA_OFSERCONT_MONOLOG_FILE` (ruta local en Gestión)
+y `EXA_RELAVERA_MONOLOG_FILE` (ruta absoluta en el servidor remoto).
+Ejecuta `sh scripts/sync-exa-monolog.sh` con esas variables desde el cron de
+sincronización y usa el mismo `EXA_MONOLOG_DIR` en el proceso de Gestión.
+El cron debe ser propietario del directorio de destino. Las copias se asignan
+al usuario de Gestión, configurable mediante `EXA_MONOLOG_OWNER`.
+Si las fechas de Monolog están en otra zona, fija `EXA_OFSERCONT_MONOLOG_TZ`
+o `EXA_RELAVERA_MONOLOG_TZ` según el origen.
 
 ## Base de datos
 

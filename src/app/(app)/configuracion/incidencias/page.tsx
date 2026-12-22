@@ -25,6 +25,7 @@ import { useAuth } from "@/contexts/AuthContext";
 import { usePagination } from "@/hooks/use-pagination";
 import { hasRolePermission } from "@/lib/auth/role-permissions";
 import { roleLabel } from "@/lib/auth/users";
+import type { IncidenciaView } from "@/lib/incidencias";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -49,26 +50,7 @@ import {
 } from "@/components/ui/table";
 import { cn } from "@/lib/utils";
 
-type Incidencia = {
-  Inc_Cod: number | null;
-  Inc_Fingerprint: string;
-  Inc_Nivel: string;
-  Inc_Titulo: string;
-  Inc_Mensaje: string;
-  Inc_Archivo: string | null;
-  Inc_Linea: number | null;
-  Inc_Primera_Vez: string;
-  Inc_Ultima_Vez: string;
-  Inc_Ocurrencias: number;
-  Inc_Estado: string;
-  Tar_Cod: number | null;
-  Inc_Fuente: string | null;
-  Inc_Proyecto: "ofsercont" | "relavera" | null;
-  Inc_Proyecto_Label: string;
-  Inc_Solucion: string | null;
-  Inc_Cursor_Url: string | null;
-  enLog: boolean;
-};
+type Incidencia = IncidenciaView;
 
 type Asignable = {
   Per_Cod: number;
@@ -93,6 +75,12 @@ function nivelTone(nivel: string) {
   if (nivel === "Error") return "warning" as const;
   if (nivel === "Warning") return "secondary" as const;
   return "muted" as const;
+}
+
+function resumenEmpresas(incidencia: Incidencia) {
+  const total = incidencia.empresasAfectadas.length;
+  if (total === 0) return "Empresa sin identificar";
+  return total === 1 ? "1 empresa afectada" : `${total} empresas afectadas`;
 }
 
 function estadoTone(estado: string) {
@@ -570,6 +558,7 @@ export default function IncidenciasPage() {
                       <Badge variant={proyectoTone(inc.Inc_Proyecto)}>
                         {inc.Inc_Proyecto_Label || "Sin proyecto"}
                       </Badge>
+                      <span className="text-xs text-muted-foreground">{resumenEmpresas(inc)}</span>
                       <Badge variant={nivelTone(inc.Inc_Nivel)}>
                         <AlertTriangle className="mr-1 size-3" />
                         {inc.Inc_Nivel}
@@ -701,6 +690,7 @@ export default function IncidenciasPage() {
                           <Badge variant={proyectoTone(inc.Inc_Proyecto)}>
                             {inc.Inc_Proyecto_Label || "Sin proyecto"}
                           </Badge>
+                          <p className="mt-1 text-xs text-muted-foreground">{resumenEmpresas(inc)}</p>
                         </TableCell>
                         <TableCell data-label="Nivel">
                           <Badge variant={nivelTone(inc.Inc_Nivel)}>{inc.Inc_Nivel}</Badge>
@@ -894,6 +884,24 @@ export default function IncidenciasPage() {
                 <span>Ocurrencias: {detail.Inc_Ocurrencias}</span>
                 <span>Estado: {detail.Inc_Estado}</span>
               </div>
+              <section className="space-y-1 rounded-lg border border-border p-3">
+                <h3 className="text-sm font-semibold">Empresas afectadas</h3>
+                {detail.enLog && <p className="text-xs text-muted-foreground">Registros en el log disponible</p>}
+                <ul className="space-y-1 text-sm">
+                  {detail.empresasAfectadas.map(({ base, codigo, nombre, registros }) => (
+                    <li key={`${base}:${codigo}`} className="flex flex-wrap justify-between gap-x-3">
+                      <span>{nombre ?? `Empresa #${codigo}`} <span className="text-xs text-muted-foreground">({base})</span></span>
+                      <span className="tabular-nums">{registros}</span>
+                    </li>
+                  ))}
+                  {(detail.registrosSinEmpresa > 0 || detail.empresasAfectadas.length === 0) && (
+                    <li className="flex flex-wrap justify-between gap-x-3">
+                      <span>Empresa sin identificar</span>
+                      {detail.registrosSinEmpresa > 0 && <span className="tabular-nums">{detail.registrosSinEmpresa}</span>}
+                    </li>
+                  )}
+                </ul>
+              </section>
               <pre className="max-h-[55vh] overflow-auto rounded-lg border border-border bg-[#141413] p-4 text-xs leading-relaxed text-[#e8e8e4] whitespace-pre-wrap break-words">
                 {detail.Inc_Mensaje || detail.Inc_Titulo}
               </pre>

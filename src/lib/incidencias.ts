@@ -3,10 +3,10 @@ import fs from "fs";
 import path from "path";
 import type { Prisma } from "@prisma/client";
 import { GeminiGenerationError, generateWithGemini } from "./brief/gemini";
-import { getPrisma, sanitizeDbDis } from "./db";
+import { allowedDatabases, getPrisma, sanitizeDbDis } from "./db";
 import { tasksEmpCod } from "./empresa";
 import { createTarea } from "./tareas";
-import { APP_TIMEZONE, parseNaiveAsGuayaquil } from "./timezone";
+import { APP_TIMEZONE } from "./timezone";
 
 export const INC_ESTADOS = [
   "Nueva",
@@ -68,8 +68,20 @@ export type IncidenciaView = {
   Inc_Proyecto_Label: string;
   Inc_Solucion: string | null;
   Inc_Cursor_Url: string | null;
+  empresasAfectadas: IncidenciaEmpresa[];
+  registrosSinEmpresa: number;
   enLog: boolean;
 };
+
+type EmpresaLog = { proyecto: IncProyecto; base: string; codigo: number };
+type ConteoEmpresaLog = EmpresaLog & { registros: number };
+type IncidenciaEmpresa = ConteoEmpresaLog & { nombre: string | null };
+const BASE_EMPRESA_RE = /^[a-zA-Z0-9_]{1,64}$/;
+const empresaKey = ({ proyecto, base, codigo }: EmpresaLog) => `${proyecto}:${base}:${codigo}`;
+const guayaquilLogZone = new Intl.DateTimeFormat("en-US", {
+  timeZone: APP_TIMEZONE,
+  timeZoneName: "longOffset",
+});
 
 const MAX_BYTES = 2 * 1024 * 1024;
 // MySQL 5.5 rechaza DATETIME DEFAULT CURRENT_TIMESTAMP (error 1067).
@@ -138,6 +150,13 @@ export function resolveErrorLogPaths(): string[] {
   if (!candidates.length) {
     candidates.push(path.resolve(process.cwd(), "..", "exa-ofsercont", "logs"));
     candidates.push(path.resolve(process.cwd(), "logs", "exa-error.log"));
+  }
+
+  const monologDir = process.env.EXA_MONOLOG_DIR?.trim();
+  if (monologDir) {
+    for (const proyecto of INC_PROYECTOS) {
+      candidates.push(path.resolve(monologDir, proyecto, "exa-monolog.log"));
+    }
   }
 
   return [...new Set(candidates)];
@@ -281,7 +300,7 @@ function fingerprintOf(
     .digest("hex");
 }
 
-function parseTs(raw: string, apacheZone: Intl.DateTimeFormat): Date | null {
+function parseTs(raw: string, apacheZone: Intl.DateTimeFormat, monologZone: Intl.DateTimeFormat): Date | null {
   const s = raw.trim();
   // 29-Sep-2026 14:30:15 America/Guayaquil | 29-Sep-2026 14:30:15
   const php = s.match(/^(\d{1,2})-([A-Za-z]{3})-(\d{4})\s+(\d{2}:\d{2}:\d{2})/);
@@ -296,8 +315,8 @@ function parseTs(raw: string, apacheZone: Intl.DateTimeFormat): Date | null {
       const d = new Date(s);
       if (!Number.isNaN(d.getTime())) return d;
     }
-    const g = parseNaiveAsGuayaquil(`${isoish[1]} ${isoish[2]}`);
-    if (g) return g;
+    const local = `${isoish[1]}T${isoish[2]}.000`;
+    return interpretWallClock(local, monologZone);
   }
   // Fri Aug 21 07:41:45 2026 | Tue Sep 29 14:30:15.123456 2026
   const apache = s.match(
@@ -307,15 +326,20 @@ function parseTs(raw: string, apacheZone: Intl.DateTimeFormat): Date | null {
     const [, month, day, time, fraction, year] = apache;
     const wallClock = new Date(`${month} ${day}, ${year} ${time}.${(fraction || "").padEnd(3, "0").slice(0, 3)} GMT`);
     if (!Number.isNaN(wallClock.getTime())) {
-      const offsetAt = (instant: Date) =>
-        apacheZone.formatToParts(instant).find((part) => part.type === "timeZoneName")?.value.slice(3) || "Z";
-      const local = wallClock.toISOString().slice(0, -1);
-      const estimate = new Date(local + offsetAt(wallClock));
-      return new Date(local + offsetAt(estimate));
+      return interpretWallClock(wallClock.toISOString().slice(0, -1), apacheZone);
     }
   }
   const fallback = new Date(s);
   return Number.isNaN(fallback.getTime()) ? null : fallback;
+}
+
+function interpretWallClock(local: string, zone: Intl.DateTimeFormat): Date | null {
+  const wallClock = new Date(local + "Z");
+  if (Number.isNaN(wallClock.getTime())) return null;
+  const offsetAt = (instant: Date) =>
+    zone.formatToParts(instant).find((part) => part.type === "timeZoneName")?.value.slice(3) || "Z";
+  const estimate = new Date(local + offsetAt(wallClock));
+  return new Date(local + offsetAt(estimate));
 }
 
 function isErrorish(line: string) {
@@ -334,6 +358,68 @@ function titleFromBody(body: string): string {
   return body.replace(/\s+/g, " ").trim().slice(0, 180);
 }
 
+const MONOLOG_HEADER = /^[\w.-]+\.(?:ALERT|ERROR|CRITICAL|WARNING|NOTICE|EMERGENCY):\s*/i;
+
+function trailingJsonObject(text: string): number {
+  if (!text.endsWith("}")) return -1;
+  let depth = 0;
+  let quoted = false;
+  for (let i = text.length - 1; i >= 0; i--) {
+    const char = text[i];
+    if (char === '"') {
+      let preceding = i - 1;
+      while (text[preceding] === "\\") preceding--;
+      if ((i - preceding) % 2 === 1) quoted = !quoted;
+    } else if (!quoted) {
+      if (char === "}") depth++;
+      if (char === "{") {
+        depth--;
+        if (depth === 0) return i > 0 && /\s/.test(text[i - 1]) ? i : -1;
+      }
+    }
+  }
+  return -1;
+}
+
+function parseMonolog(body: string) {
+  const header = body.match(MONOLOG_HEADER)?.[0];
+  if (!header) return null;
+  const messageAndContext = body.slice(header.length);
+  // EXA's LineFormatter expands escaped line breaks inside JSON strings in stack traces.
+  const text = messageAndContext.replace(/\s+\[\]$/, "");
+  const index = trailingJsonObject(text);
+  if (index > 0) {
+    const json = text.slice(index).replace(/"(?:\\[\s\S]|[^"\\])*"/g, (value) =>
+      value.replace(/\r/g, "\\r").replace(/\n/g, "\\n")
+    );
+    try {
+      const context = JSON.parse(json) as Record<string, unknown>;
+      const message = text.slice(0, index).trimEnd();
+      // Keep diagnostic context while excluding session identifiers and user details.
+      const { Emp_Cod, Dat_Dis, ...diagnostic } = context;
+      delete diagnostic.Usu_Cod;
+      delete diagnostic.Prs_Cod;
+      delete diagnostic.Ses_Cod;
+      const cleaned = Object.keys(diagnostic).length ? ` ${JSON.stringify(diagnostic)}` : "";
+      return { message, body: `${header}${message}${cleaned}`, codigo: Emp_Cod, base: Dat_Dis, exception: diagnostic.exception };
+    } catch {
+      // Keep legacy messages readable when the formatter's context is incomplete.
+    }
+  }
+  return { message: messageAndContext, body, codigo: undefined, base: undefined, exception: undefined };
+}
+
+function appendEmpresa(entry: ScannedEntry, empresa: EmpresaLog | null, registros = 1) {
+  if (!empresa) {
+    entry.registrosSinEmpresa += registros;
+    return;
+  }
+  const key = empresaKey(empresa);
+  const prev = entry.empresas.get(key);
+  if (prev) prev.registros += registros;
+  else entry.empresas.set(key, { ...empresa, registros });
+}
+
 /** Parsea texto de log PHP/Apache/EXA (exa.log, php_fatal, php_errors) en entradas agrupables. */
 export function parseErrorLogText(text: string, fuente: string, cortes: CortesIncidencias = {}): ScannedEntry[] {
   const lines = text.replace(/\r\n/g, "\n").split("\n");
@@ -345,23 +431,30 @@ export function parseErrorLogText(text: string, fuente: string, cortes: CortesIn
       (path.basename(fuente) === "exa-ofsercont-error.log" ? "Europe/Madrid" : APP_TIMEZONE)
     : APP_TIMEZONE;
   const apacheZone = new Intl.DateTimeFormat("en-US", { timeZone, timeZoneName: "longOffset" });
+  const monologZone = new Intl.DateTimeFormat("en-US", {
+    timeZone: (proyecto === "ofsercont" ? process.env.EXA_OFSERCONT_MONOLOG_TZ
+      : proyecto === "relavera" ? process.env.EXA_RELAVERA_MONOLOG_TZ : undefined) || APP_TIMEZONE,
+    timeZoneName: "longOffset",
+  });
 
   const headerRe = /^\[([^\]]+)\]\s*(.*)$/;
   // php_fatal.log: 2026-09-08T16:55:06-05:00 Array
-  const isoHeaderRe = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:[+-]\d{2}:\d{2})?)\s+(.*)$/;
+  const isoHeaderRe = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:Z|[+-]\d{2}:\d{2})?)\s+(.*)$/;
 
   for (const line of lines) {
     const hm = line.match(headerRe);
     if (hm) {
-      const when = parseTs(hm[1], apacheZone);
+      const when = parseTs(hm[1], apacheZone, MONOLOG_HEADER.test(hm[2]) ? monologZone : guayaquilLogZone);
       const rest = hm[2] || "";
-      if (cur) blocks.push(cur);
-      cur = { when, body: rest };
-      continue;
+      if (when || !cur || /^(?:PHP\b|\[php:)/i.test(rest) || MONOLOG_HEADER.test(rest)) {
+        if (cur) blocks.push(cur);
+        cur = { when, body: rest };
+        continue;
+      }
     }
     const im = line.match(isoHeaderRe);
     if (im) {
-      const when = parseTs(im[1], apacheZone);
+      const when = parseTs(im[1], apacheZone, guayaquilLogZone);
       if (cur) blocks.push(cur);
       cur = { when, body: im[2] || "" };
       continue;
@@ -383,39 +476,64 @@ export function parseErrorLogText(text: string, fuente: string, cortes: CortesIn
     if (/Development Server|Accepted|Closing|\[\d{3}\]:\s+(GET|POST)/i.test(body) && !/PHP (Fatal|Warning|Notice|Parse)/i.test(body)) {
       continue;
     }
-    const nivel = detectNivel(body);
-    const { archivo, linea } = extractArchivoLinea(body);
-    const titulo = titleFromBody(body);
-    const oneLine = body.replace(/\s+/g, " ").trim();
-    const proy = resolveIncProyecto(fuente, archivo, body) || proyecto;
+    const monolog = parseMonolog(body);
+    const mensaje = monolog?.body || body;
+    const nivel = detectNivel(mensaje);
+    let { archivo, linea } = extractArchivoLinea(mensaje);
+    if (typeof monolog?.exception === "string") {
+      const location = monolog.exception.match(/\bat ([^\r\n]+\.php):(\d+)\)(?:\n|$)/);
+      if (location) {
+        archivo = location[1];
+        linea = Number(location[2]);
+      }
+    }
+    const titulo = monolog ? monolog.message.replace(/^"|"$/g, "").split("\n")[0].slice(0, 180) : titleFromBody(body);
+    const oneLine = mensaje.replace(/\s+/g, " ").trim();
+    const proy = proyecto || resolveIncProyecto(archivo, body);
     const corte = proy && cortes[proy];
     if (corte && (!b.when || b.when <= corte)) continue;
     const cuando = b.when ?? new Date();
     const fp = fingerprintOf(titulo || oneLine, archivo, linea, proy);
+    const rawCode = monolog?.codigo;
+    const codigo = typeof rawCode === "string" && /^\d+$/.test(rawCode) ? Number(rawCode) : rawCode;
+    const base = monolog?.base;
+    const empresa = proy && typeof base === "string" && BASE_EMPRESA_RE.test(base) &&
+      typeof codigo === "number" && Number.isSafeInteger(codigo) && codigo > 0
+      ? { proyecto: proy, base, codigo }
+      : null;
     const prev = map.get(fp);
     if (prev) {
-      prev.mensaje = body.length > prev.mensaje.length ? body : prev.mensaje;
+      prev.mensaje = mensaje.length > prev.mensaje.length ? mensaje.slice(0, 8000) : prev.mensaje;
       if (cuando > prev.cuando) prev.cuando = cuando;
       prev.ocurrencias++;
+      appendEmpresa(prev, empresa);
       continue;
     }
-    map.set(fp, {
+    const entry: ScannedEntry = {
       fingerprint: fp,
       nivel,
       titulo,
-      mensaje: body.slice(0, 8000),
+      mensaje: mensaje.slice(0, 8000),
       archivo,
       linea,
       cuando,
       fuente: path.basename(fuente),
       proyecto: proy,
       ocurrencias: 1,
-    });
+      empresas: new Map(),
+      registrosSinEmpresa: 0,
+    };
+    appendEmpresa(entry, empresa);
+    map.set(fp, entry);
   }
   return [...map.values()];
 }
 
-export type ScannedEntry = ParsedLogEntry & { ocurrencias: number };
+export type ScannedEntry = ParsedLogEntry & {
+  ocurrencias: number;
+  empresas: Map<string, ConteoEmpresaLog>;
+  registrosSinEmpresa: number;
+};
 
 export function scanErrorLogs(cortes: CortesIncidencias = {}): {
   entries: ScannedEntry[];
@@ -457,6 +575,8 @@ export function scanErrorLogs(cortes: CortesIncidencias = {}): {
         byFp.set(e.fingerprint, { ...e, ocurrencias: occ });
       } else {
         prev.ocurrencias += occ;
+        prev.registrosSinEmpresa += e.registrosSinEmpresa;
+        for (const empresa of e.empresas.values()) appendEmpresa(prev, empresa, empresa.registros);
         if (e.cuando > prev.cuando) {
           prev.cuando = e.cuando;
           prev.mensaje = e.mensaje;
@@ -472,6 +592,41 @@ export function scanErrorLogs(cortes: CortesIncidencias = {}): {
   }
 
   return { entries: [...byFp.values()], files, scanned };
+}
+
+async function nombresEmpresas(entradas: Iterable<ScannedEntry | undefined>): Promise<Map<string, string>> {
+  const grupos = new Map<string, { proyecto: IncProyecto; base: string; codigos: Set<number> }>();
+  for (const entrada of entradas) {
+    for (const { proyecto, base, codigo } of entrada?.empresas.values() ?? []) {
+      const key = `${proyecto}:${base}`;
+      const grupo = grupos.get(key) ?? { proyecto, base, codigos: new Set<number>() };
+      grupo.codigos.add(codigo);
+      grupos.set(key, grupo);
+    }
+  }
+  const nombres = new Map<string, string>();
+  const local = allowedDatabases().find((id) => id !== "relavera" && !id.startsWith("relavera_"));
+  const relavera = Boolean(process.env.RELAVERA_DB_HOST?.trim());
+  await Promise.all([...grupos.values()].map(async ({ proyecto, base, codigos }) => {
+    const conexion = proyecto === "ofsercont" ? local : relavera ? "relavera" : null;
+    if (!conexion || !BASE_EMPRESA_RE.test(base)) return;
+    try {
+      // Dat_Dis can be an ERP schema that isn't selectable in Gestión.
+      // The project chooses the server. Only the validated schema is interpolated.
+      const rows = await getPrisma(conexion).$queryRawUnsafe<Array<{ Emp_Cod: number | bigint; Emp_Nom: string | null }>>(
+        `SELECT Emp_Cod, CONVERT(Emp_Nom USING utf8mb4) AS Emp_Nom
+         FROM \`${base}\`.empresas WHERE Emp_Cod IN (${[...codigos].map(() => "?").join(", ")})`,
+        ...codigos
+      );
+      for (const row of rows) {
+        const nombre = row.Emp_Nom?.trim();
+        if (nombre) nombres.set(empresaKey({ proyecto, base, codigo: Number(row.Emp_Cod) }), nombre);
+      }
+    } catch {
+      // A missing schema or unavailable catalog leaves its company codes visible.
+    }
+  }));
+  return nombres;
 }
 
 async function ensureTable(dbDis: string) {
@@ -748,9 +903,15 @@ export async function listIncidencias(
     ...params
   );
 
-  const logFps = new Set(scan.entries.map((e) => e.fingerprint));
+  const logEntries = new Map(scan.entries.map((e) => [e.fingerprint, e]));
+  const nombres = await nombresEmpresas(rows.map((r) => logEntries.get(r.Inc_Fingerprint)));
   const incidencias: IncidenciaView[] = rows.map((r) => {
     const proy = rowProyecto(r);
+    const log = logEntries.get(r.Inc_Fingerprint);
+    const empresasAfectadas = [...(log?.empresas.values() ?? [])].map((empresa) => ({
+      ...empresa,
+      nombre: nombres.get(empresaKey(empresa)) ?? null,
+    })).sort((a, b) => b.registros - a.registros || a.base.localeCompare(b.base) || a.codigo - b.codigo);
     return {
       Inc_Cod: r.Inc_Cod,
       Inc_Fingerprint: r.Inc_Fingerprint,
@@ -769,7 +930,9 @@ export async function listIncidencias(
       Inc_Proyecto_Label: proyectoLabel(proy),
       Inc_Solucion: r.Inc_Solucion || null,
       Inc_Cursor_Url: r.Inc_Cursor_Url || null,
-      enLog: logFps.has(r.Inc_Fingerprint),
+      empresasAfectadas,
+      registrosSinEmpresa: log?.registrosSinEmpresa ?? 0,
+      enLog: Boolean(log),
     };
   });
 

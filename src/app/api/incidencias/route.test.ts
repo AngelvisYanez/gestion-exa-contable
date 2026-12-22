@@ -45,6 +45,10 @@ const api = "/api/incidencias";
 const usersApi = "/api/config/usuarios";
 const changeStatus = { action: "estado", Inc_Cod: 42, estado: "En revision" };
 
+function monologWarning(date: string, context: Record<string, unknown>) {
+  return `[${date}] production.WARNING: "Falló el registro" ${JSON.stringify({ code: 2, type: "E_WARNING", file: "registro.php", line: 10, ...context })}`;
+}
+
 it("controla la página de Incidencias de forma independiente de Configuración y Plan de acción", async () => {
   const noAccess = await session("manager", { "incidencias.ver": false });
   const denied = await middleware(request(page, noAccess));
@@ -90,6 +94,7 @@ it("guarda, audita y restablece los permisos y aplica sus cambios a la bandeja t
   const archivados: unknown[][] = [];
   const analisisEventos: unknown[][] = [];
   let corteOfsercont: bigint | null = null;
+  let mostrarImportadas = false;
   const executeRaw = async (sql: string, ...params: unknown[]) => {
     if (sql.includes("INSERT INTO aud_panel_permisos_rol")) stored.set(String(params[1]), Number(params[2]));
     if (sql.includes("DELETE FROM aud_panel_permisos_rol")) stored.clear();
@@ -101,13 +106,20 @@ it("guarda, audita y restablece los permisos y aplica sus cambios a la bandeja t
     if (sql.includes("UPDATE aud_incidencias SET Inc_Est = 'I'")) archivados.push(params);
     return 1;
   };
-  const queryRaw = async (sql: string, role?: string) => {
-    if (sql.includes("FROM aud_panel_permisos_rol") && role === "developer") {
+  const queryRaw = async (sql: string, param?: string | number) => {
+    if (sql.includes("FROM aud_panel_permisos_rol") && param === "developer") {
       return [...stored].map(([Perm_Codigo, Perm_Habilitado]) => ({ Perm_Codigo, Perm_Habilitado }));
     }
     if (sql.includes("FROM aud_incidencias_cortes")) return [{ ofsercont: corteOfsercont, relavera: null }];
     if (sql.includes("FROM aud_incidencias WHERE Inc_Cod = ? AND Inc_Est = 'A' LIMIT 1")) {
       return [{ Inc_Cod: 42, Inc_Titulo: "Aviso de prueba", Inc_Proyecto: "ofsercont", Inc_Solucion: null }];
+    }
+    if (sql.includes("FROM `exa`.empresas") && param === 7) {
+      return [{ Emp_Cod: 7, Emp_Nom: "Empresa de prueba" }];
+    }
+    if (sql.includes("FROM `servicios`.empresas")) throw new Error("Catálogo no disponible");
+    if (mostrarImportadas && sql.includes("LIMIT 400")) {
+      return [{ Inc_Cod: 43, Inc_Fingerprint: imports.at(-1)?.[0], Inc_Proyecto: "ofsercont" }];
     }
     return [];
   };
@@ -174,6 +186,27 @@ it("guarda, audita y restablece los permisos y aplica sus cambios a la bandeja t
   assert.equal((await GET(request(api, operator))).status, 200);
   assert.equal(imports.length, 1);
 
+  const fecha = new Date(Number(corteOfsercont) + 5000).toISOString();
+  writeFileSync(log, [
+    monologWarning(fecha, { Emp_Cod: 7, Dat_Dis: "exa", url: "ofsercont/registro" }),
+    monologWarning(fecha, { Emp_Cod: 7, Dat_Dis: "exa", url: "ofsercont/registro" }),
+    monologWarning(fecha, { Emp_Cod: 7, Dat_Dis: "servicios", url: "ofsercont/registro" }),
+    monologWarning(fecha, { url: "ofsercont/registro" }),
+  ].join("\n"));
+  mostrarImportadas = true;
+  for (let intento = 0; intento < 2; intento++) {
+    const response = await GET(request(api, operator));
+    assert.equal(response.status, 200);
+    const { incidencias } = await response.json();
+    assert.deepEqual(incidencias[0].empresasAfectadas, [
+      { proyecto: "ofsercont", base: "exa", codigo: 7, registros: 2, nombre: "Empresa de prueba" },
+      { proyecto: "ofsercont", base: "servicios", codigo: 7, registros: 1, nombre: null },
+    ]);
+    assert.equal(incidencias[0].registrosSinEmpresa, 1);
+    assert.equal(imports.length, 2 + intento);
+  }
+  mostrarImportadas = false;
+
   const geminiEnv = {
     GEMINI_API_KEY: "test-key",
     GEMINI_MODEL: "principal",
@@ -209,7 +242,7 @@ it("guarda, audita y restablece los permisos y aplica sus cambios a la bandeja t
   assert.doesNotMatch(solucion.Inc_Solucion, /high demand/);
   assert.equal(updates.at(-1)?.[0], solucion.Inc_Solucion);
   assert.deepEqual(
-    geminiFetch.mock.calls.map(({ arguments: [url] }) => url.split("/").at(-1)),
+    geminiFetch.mock.calls.map(({ arguments: [url] }) => String(url).split("/").at(-1)),
     ["respaldo:generateContent", "principal:generateContent", "respaldo:generateContent", "principal:generateContent"],
   );
 
@@ -237,4 +270,40 @@ it("solo admite ocurrencias posteriores al corte del proyecto, según la hora de
   assert.equal(incidencia.ocurrencias, 1);
   assert.equal(incidencia.cuando.toISOString(), "2026-12-21T20:42:50.700Z");
   assert.equal(parseErrorLogText("[21-Dec-2026 10:00:00] PHP Warning: Prueba", "exa-relavera-error.log", corte).length, 1);
+});
+
+it("agrupa excepciones Monolog multilínea por fallo y atribuye solo su contexto", () => {
+  const exception = (context: string) => `production.CRITICAL: "Falló la operación" {"exception":"[object] (Error: Falló la operación at ventas/registro.php:22)
+  [stacktrace]
+  #0 ventas.php(18): registrar()
+[previous exception] Causa inicial
+",${context}}`;
+  const text = [
+    `[2026-12-21 09:59:59] ${exception('"Emp_Cod":99,"Dat_Dis":"exa"')}`,
+    `[2026-12-21 10:00:01] ${exception('"Emp_Cod":7,"Dat_Dis":"exa","Ses_Cod":"interno"')}`,
+    `[2026-12-21 10:00:02] ${exception('"Emp_Cod":"7","Dat_Dis":"servicios"')}`,
+    `[2026-12-21 10:00:03] ${exception('"url":"sin-sesion"')}`,
+    `[2026-12-21 10:00:04] ${exception('"extra":{"Emp_Cod":9,"Dat_Dis":"exa"}')}`,
+  ].join("\n");
+  const [entry, ...rest] = parseErrorLogText(text, "relavera/exa-monolog.log", {
+    relavera: new Date("2026-12-21T15:00:00Z"),
+  });
+  assert.equal(rest.length, 0);
+  assert.equal(entry.archivo, "ventas/registro.php");
+  assert.equal(entry.linea, 22);
+  assert.equal(entry.ocurrencias, 4);
+  assert.equal(entry.registrosSinEmpresa, 2);
+  assert.deepEqual([...entry.empresas.values()], [
+    { proyecto: "relavera", base: "exa", codigo: 7, registros: 1 },
+    { proyecto: "relavera", base: "servicios", codigo: 7, registros: 1 },
+  ]);
+  assert.match(entry.mensaje, /stacktrace/);
+  assert.doesNotMatch(entry.mensaje, /"Ses_Cod"/);
+
+  const [legacy] = parseErrorLogText(
+    '[21-Dec-2026 10:00:04] [client 192.0.2.10] PHP Warning: contexto {"Emp_Cod":9,"Dat_Dis":"exa"}',
+    "relavera/exa-relavera-error.log"
+  );
+  assert.equal(legacy.empresas.size, 0);
+  assert.equal(legacy.registrosSinEmpresa, 1);
 });
