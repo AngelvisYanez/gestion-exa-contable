@@ -7,6 +7,7 @@ import { NextRequest } from "next/server";
 import { middleware } from "@/middleware";
 import { getPrisma } from "@/lib/db";
 import { tasksDbDis } from "@/lib/empresa";
+import { parseErrorLogText } from "@/lib/incidencias";
 import { createSessionToken, SESSION_COOKIE } from "@/lib/auth/session";
 import { loadRolePermissions } from "@/lib/auth/role-permissions-db";
 import { effectiveRolePermissions, type RolePermissions } from "@/lib/auth/role-permissions";
@@ -63,7 +64,7 @@ it("rechaza la API sin sesión o sin acceso, y exige Gestionar en cada acción",
   assert.equal((await POST(request(api, undefined, changeStatus))).status, 401);
   assert.equal((await GET(request(`${api}?eventos=42`, noAccess))).status, 403);
   assert.equal((await POST(request(api, noAccess, changeStatus))).status, 403);
-  for (const action of ["estado", "analizar", "registrar_hito", "cursor_proponer", "crear_tarea"]) {
+  for (const action of ["estado", "analizar", "registrar_hito", "cursor_proponer", "crear_tarea", "reiniciar"]) {
     assert.equal((await POST(request(api, readOnly, { ...changeStatus, action }))).status, 403, action);
   }
 });
@@ -86,23 +87,29 @@ it("guarda, audita y restablece los permisos y aplica sus cambios a la bandeja t
   const audit: unknown[][] = [];
   const imports: unknown[][] = [];
   const updates: unknown[][] = [];
+  const archivados: unknown[][] = [];
+  let corteOfsercont: bigint | null = null;
   const executeRaw = async (sql: string, ...params: unknown[]) => {
     if (sql.includes("INSERT INTO aud_panel_permisos_rol")) stored.set(String(params[1]), Number(params[2]));
     if (sql.includes("DELETE FROM aud_panel_permisos_rol")) stored.clear();
     if (sql.includes("INSERT INTO aud_panel_auditoria")) audit.push(params);
     if (/INSERT INTO aud_incidencias\s/.test(sql)) imports.push(params);
     if (sql.includes("UPDATE aud_incidencias SET Inc_Estado")) updates.push(params);
+    if (sql.includes("UPDATE aud_incidencias_cortes SET ofsercont")) corteOfsercont = BigInt(Number(params[0]));
+    if (sql.includes("UPDATE aud_incidencias SET Inc_Est = 'I'")) archivados.push(params);
     return 1;
   };
   const queryRaw = async (sql: string, role?: string) => {
     if (sql.includes("FROM aud_panel_permisos_rol") && role === "developer") {
       return [...stored].map(([Perm_Codigo, Perm_Habilitado]) => ({ Perm_Codigo, Perm_Habilitado }));
     }
+    if (sql.includes("FROM aud_incidencias_cortes")) return [{ ofsercont: corteOfsercont, relavera: null }];
     return [];
   };
   Object.defineProperties(prisma, {
     $executeRawUnsafe: { value: executeRaw },
     $queryRawUnsafe: { value: queryRaw },
+    $transaction: { value: async (run: (tx: typeof prisma) => unknown) => run(prisma) },
   });
 
   const manager = await session("manager");
@@ -151,6 +158,17 @@ it("guarda, audita y restablece los permisos y aplica sus cambios a la bandeja t
     assert.equal((await POST(request(api, withoutTasks, { action }))).status, 403, action);
   }
 
+  assert.equal((await POST(request(api, operator, { action: "reiniciar", proyecto: "todos" }))).status, 400);
+  const reinicio = await POST(request(api, operator, { action: "reiniciar", proyecto: "ofsercont" }));
+  assert.equal(reinicio.status, 200);
+  const resultado = await reinicio.json();
+  assert.equal(resultado.archivadas, 1);
+  assert.equal(Date.parse(resultado.corte), Number(corteOfsercont));
+  assert.deepEqual(archivados, [["ofsercont"]]);
+  writeFileSync(log, "[08-Dec-2026 12:00:00] PHP Warning: Viejo in /ofsercont/ejemplo.php on line 10\n");
+  assert.equal((await GET(request(api, operator))).status, 200);
+  assert.equal(imports.length, 1);
+
   const reset = await postUsuarios(request(usersApi, manager, { action: "reset_permissions", rol: "developer" }));
   assert.equal(reset.status, 200);
   const resetPermissions = (await reset.json()).rolePermissions.developer;
@@ -159,4 +177,20 @@ it("guarda, audita y restablece los permisos y aplica sus cambios a la bandeja t
   assert.equal((await GET(request(api, await developerSession()))).status, 403);
   assert.deepEqual(audit.map((entry) => entry[0]), ["permiso_activado", "permiso_activado", "permisos_restablecidos"]);
   assert.deepEqual(audit.slice(0, 2).map((entry) => entry[7]), ["incidencias.ver", "incidencias.gestionar"]);
+});
+
+it("solo admite ocurrencias posteriores al corte del proyecto, según la hora de cada origen", () => {
+  const corte = { ofsercont: new Date("2026-12-21T20:42:50.500Z") };
+  const aviso = "PHP Warning: Ejemplo in /ofsercont/app.php on line 10";
+  const text = [
+    `[Mon Dec 21 21:42:49.900000 2026] ${aviso}`,
+    `[Mon Dec 21 21:42:50.450000 2026] ${aviso}`,
+    `[Mon Dec 21 21:42:50.700000 2026] ${aviso}`,
+    "[sin fecha] PHP Warning: Sin fecha in /ofsercont/app.php on line 15",
+  ].join("\n");
+  const [incidencia, ...resto] = parseErrorLogText(text, "exa-ofsercont-error.log", corte);
+  assert.equal(resto.length, 0);
+  assert.equal(incidencia.ocurrencias, 1);
+  assert.equal(incidencia.cuando.toISOString(), "2026-12-21T20:42:50.700Z");
+  assert.equal(parseErrorLogText("[21-Dec-2026 10:00:00] PHP Warning: Prueba", "exa-relavera-error.log", corte).length, 1);
 });

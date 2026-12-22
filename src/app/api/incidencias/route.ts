@@ -11,6 +11,7 @@ import {
   proponerCorreccionCursor,
   crearTareaDesdeIncidencia,
   listIncidencias,
+  reiniciarIncidencias,
   resolverIncidenciaConSolucion,
   updateIncidenciaEstado,
   type IncEstado,
@@ -74,6 +75,14 @@ export async function POST(req: NextRequest) {
     const body = await req.json();
     const db = tasksDbDis(body.Ses_Dat_Dis);
     const action = String(body.action || "");
+
+    if (action === "reiniciar") {
+      const proyecto = body.proyecto;
+      if (proyecto !== "ofsercont" && proyecto !== "relavera") {
+        return NextResponse.json({ success: false, message: "Selecciona un proyecto para reiniciar." }, { status: 400 });
+      }
+      return NextResponse.json({ success: true, ...(await reiniciarIncidencias(db, proyecto)) });
+    }
 
     if (action === "registrar_hito") {
       if (!hasRolePermission(session, "tareas.crear")) {

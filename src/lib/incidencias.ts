@@ -1,11 +1,12 @@
 import crypto from "crypto";
 import fs from "fs";
 import path from "path";
+import type { Prisma } from "@prisma/client";
 import { generateWithGemini } from "./brief/gemini";
 import { getPrisma, sanitizeDbDis } from "./db";
 import { tasksEmpCod } from "./empresa";
 import { createTarea } from "./tareas";
-import { parseNaiveAsGuayaquil } from "./timezone";
+import { APP_TIMEZONE, parseNaiveAsGuayaquil } from "./timezone";
 
 export const INC_ESTADOS = [
   "Nueva",
@@ -18,6 +19,7 @@ export type IncEstado = (typeof INC_ESTADOS)[number];
 
 export const INC_PROYECTOS = ["ofsercont", "relavera"] as const;
 export type IncProyecto = (typeof INC_PROYECTOS)[number];
+type CortesIncidencias = Partial<Record<IncProyecto, Date | null>>;
 
 export function proyectoLabel(id: string | null | undefined): string {
   if (id === "ofsercont") return "EXA Ofsercont";
@@ -279,7 +281,7 @@ function fingerprintOf(
     .digest("hex");
 }
 
-function parseTs(raw: string): Date | null {
+function parseTs(raw: string, apacheZone: Intl.DateTimeFormat): Date | null {
   const s = raw.trim();
   // 29-Sep-2026 14:30:15 America/Guayaquil | 29-Sep-2026 14:30:15
   const php = s.match(/^(\d{1,2})-([A-Za-z]{3})-(\d{4})\s+(\d{2}:\d{2}:\d{2})/);
@@ -299,11 +301,18 @@ function parseTs(raw: string): Date | null {
   }
   // Fri Aug 21 07:41:45 2026 | Tue Sep 29 14:30:15.123456 2026
   const apache = s.match(
-    /^(?:[A-Za-z]{3}\s+)?([A-Za-z]{3})\s+(\d{1,2})\s+(\d{2}:\d{2}:\d{2})(?:\.\d+)?\s+(\d{4})/
+    /^(?:[A-Za-z]{3}\s+)?([A-Za-z]{3})\s+(\d{1,2})\s+(\d{2}:\d{2}:\d{2})(?:\.(\d+))?\s+(\d{4})/
   );
   if (apache) {
-    const d = new Date(`${apache[1]} ${apache[2]}, ${apache[4]} ${apache[3]}`);
-    if (!Number.isNaN(d.getTime())) return d;
+    const [, month, day, time, fraction, year] = apache;
+    const wallClock = new Date(`${month} ${day}, ${year} ${time}.${(fraction || "").padEnd(3, "0").slice(0, 3)} GMT`);
+    if (!Number.isNaN(wallClock.getTime())) {
+      const offsetAt = (instant: Date) =>
+        apacheZone.formatToParts(instant).find((part) => part.type === "timeZoneName")?.value.slice(3) || "Z";
+      const local = wallClock.toISOString().slice(0, -1);
+      const estimate = new Date(local + offsetAt(wallClock));
+      return new Date(local + offsetAt(estimate));
+    }
   }
   const fallback = new Date(s);
   return Number.isNaN(fallback.getTime()) ? null : fallback;
@@ -326,10 +335,16 @@ function titleFromBody(body: string): string {
 }
 
 /** Parsea texto de log PHP/Apache/EXA (exa.log, php_fatal, php_errors) en entradas agrupables. */
-export function parseErrorLogText(text: string, fuente: string): ParsedLogEntry[] {
+export function parseErrorLogText(text: string, fuente: string, cortes: CortesIncidencias = {}): ScannedEntry[] {
   const lines = text.replace(/\r\n/g, "\n").split("\n");
-  const blocks: { when: Date; body: string }[] = [];
-  let cur: { when: Date; body: string } | null = null;
+  const blocks: { when: Date | null; body: string }[] = [];
+  let cur: (typeof blocks)[number] | null = null;
+  const proyecto = resolveIncProyecto(fuente);
+  const timeZone = proyecto === "ofsercont"
+    ? process.env.EXA_OFSERCONT_APACHE_LOG_TZ ||
+      (path.basename(fuente) === "exa-ofsercont-error.log" ? "Europe/Madrid" : APP_TIMEZONE)
+    : APP_TIMEZONE;
+  const apacheZone = new Intl.DateTimeFormat("en-US", { timeZone, timeZoneName: "longOffset" });
 
   const headerRe = /^\[([^\]]+)\]\s*(.*)$/;
   // php_fatal.log: 2026-09-08T16:55:06-05:00 Array
@@ -338,7 +353,7 @@ export function parseErrorLogText(text: string, fuente: string): ParsedLogEntry[
   for (const line of lines) {
     const hm = line.match(headerRe);
     if (hm) {
-      const when = parseTs(hm[1]) || new Date();
+      const when = parseTs(hm[1], apacheZone);
       const rest = hm[2] || "";
       if (cur) blocks.push(cur);
       cur = { when, body: rest };
@@ -346,22 +361,21 @@ export function parseErrorLogText(text: string, fuente: string): ParsedLogEntry[
     }
     const im = line.match(isoHeaderRe);
     if (im) {
-      const when = parseTs(im[1]) || new Date();
+      const when = parseTs(im[1], apacheZone);
       if (cur) blocks.push(cur);
       cur = { when, body: im[2] || "" };
       continue;
     }
     if (!cur) {
       if (!line.trim() || !isErrorish(line)) continue;
-      cur = { when: new Date(), body: line };
+      cur = { when: null, body: line };
       continue;
     }
     cur.body += (cur.body ? "\n" : "") + line;
   }
   if (cur) blocks.push(cur);
 
-  const proyecto = resolveIncProyecto(fuente);
-  const map = new Map<string, ParsedLogEntry>();
+  const map = new Map<string, ScannedEntry>();
   for (const b of blocks) {
     const body = b.body.trim();
     if (!body || !isErrorish(body)) continue;
@@ -374,11 +388,15 @@ export function parseErrorLogText(text: string, fuente: string): ParsedLogEntry[
     const titulo = titleFromBody(body);
     const oneLine = body.replace(/\s+/g, " ").trim();
     const proy = resolveIncProyecto(fuente, archivo, body) || proyecto;
+    const corte = proy && cortes[proy];
+    if (corte && (!b.when || b.when <= corte)) continue;
+    const cuando = b.when ?? new Date();
     const fp = fingerprintOf(titulo || oneLine, archivo, linea, proy);
     const prev = map.get(fp);
     if (prev) {
       prev.mensaje = body.length > prev.mensaje.length ? body : prev.mensaje;
-      if (b.when > prev.cuando) prev.cuando = b.when;
+      if (cuando > prev.cuando) prev.cuando = cuando;
+      prev.ocurrencias++;
       continue;
     }
     map.set(fp, {
@@ -388,9 +406,10 @@ export function parseErrorLogText(text: string, fuente: string): ParsedLogEntry[
       mensaje: body.slice(0, 8000),
       archivo,
       linea,
-      cuando: b.when,
+      cuando,
       fuente: path.basename(fuente),
       proyecto: proy,
+      ocurrencias: 1,
     });
   }
   return [...map.values()];
@@ -398,7 +417,7 @@ export function parseErrorLogText(text: string, fuente: string): ParsedLogEntry[
 
 export type ScannedEntry = ParsedLogEntry & { ocurrencias: number };
 
-export function scanErrorLogs(): {
+export function scanErrorLogs(cortes: CortesIncidencias = {}): {
   entries: ScannedEntry[];
   files: { path: string; exists: boolean; size: number }[];
   scanned: string[];
@@ -417,11 +436,12 @@ export function scanErrorLogs(): {
       continue;
     }
 
-    const parsed = parseErrorLogText(text, f.path);
+    const parsed = parseErrorLogText(text, f.path, cortes);
     for (const e of parsed) {
       const needle = e.titulo.slice(0, 60);
-      let occ = 1;
-      if (needle.length >= 12) {
+      const conCorte = e.proyecto && cortes[e.proyecto];
+      let occ = conCorte ? e.ocurrencias : 1;
+      if (!conCorte && needle.length >= 12) {
         let count = 0;
         let idx = 0;
         while ((idx = text.indexOf(needle, idx)) !== -1) {
@@ -526,6 +546,55 @@ function rowProyecto(r: DbRow): IncProyecto | null {
   return resolveIncProyecto(r.Inc_Fuente, r.Inc_Archivo, r.Inc_Mensaje);
 }
 
+async function ensureCortes(dbDis: string) {
+  await getPrisma(dbDis).$executeRawUnsafe(`CREATE TABLE IF NOT EXISTS aud_incidencias_cortes (
+    Cor_Id TINYINT NOT NULL PRIMARY KEY,
+    ofsercont BIGINT NULL,
+    relavera BIGINT NULL
+  ) ENGINE=InnoDB`);
+}
+
+async function leerCortes(prisma: Prisma.TransactionClient, bloquear = false): Promise<CortesIncidencias> {
+  if (bloquear) {
+    await prisma.$executeRawUnsafe(
+      "INSERT INTO aud_incidencias_cortes (Cor_Id) VALUES (1) ON DUPLICATE KEY UPDATE Cor_Id=1"
+    );
+  }
+  const [cortes] = await prisma.$queryRawUnsafe<Array<Record<IncProyecto, bigint | null>>>(
+    "SELECT ofsercont, relavera FROM aud_incidencias_cortes WHERE Cor_Id=1" + (bloquear ? " FOR UPDATE" : "")
+  );
+  return {
+    ofsercont: cortes?.ofsercont == null ? null : new Date(Number(cortes.ofsercont)),
+    relavera: cortes?.relavera == null ? null : new Date(Number(cortes.relavera)),
+  };
+}
+
+export async function reiniciarIncidencias(dbDis: string, proyecto: IncProyecto) {
+  const db = sanitizeDbDis(dbDis);
+  await ensureTable(db);
+  await ensureCortes(db);
+  return getPrisma(db).$transaction(async (tx) => {
+    await leerCortes(tx, true);
+    const corte = new Date();
+    if (proyecto === "ofsercont") {
+      await tx.$executeRawUnsafe("UPDATE aud_incidencias_cortes SET ofsercont=? WHERE Cor_Id=1", corte.getTime());
+    } else {
+      await tx.$executeRawUnsafe("UPDATE aud_incidencias_cortes SET relavera=? WHERE Cor_Id=1", corte.getTime());
+    }
+    const archivadas = await tx.$executeRawUnsafe(
+      `UPDATE aud_incidencias SET Inc_Est = 'I'
+       WHERE Inc_Est = 'A' AND Inc_Estado = 'Nueva' AND COALESCE(Tar_Cod, 0) = 0
+         AND CASE
+           WHEN TRIM(LOWER(Inc_Proyecto)) IN ('ofsercont', 'relavera') THEN TRIM(LOWER(Inc_Proyecto))
+           WHEN LOWER(CONCAT_WS(' ', Inc_Fuente, Inc_Archivo, Inc_Mensaje)) REGEXP 'relavera|erpexa[.]com' THEN 'relavera'
+           WHEN LOWER(CONCAT_WS(' ', Inc_Fuente, Inc_Archivo, Inc_Mensaje)) LIKE '%ofsercont%' THEN 'ofsercont'
+         END = ?`,
+      proyecto
+    );
+    return { archivadas, corte: corte.toISOString() };
+  }, { maxWait: 15000, timeout: 90000 });
+}
+
 export async function listIncidencias(
   dbDis: string,
   opts: { estado?: string; nivel?: string; proyecto?: string; fechaDesde?: string; fechaHasta?: string; q?: string; sync?: boolean } = {}
@@ -538,15 +607,17 @@ export async function listIncidencias(
 }> {
   const db = sanitizeDbDis(dbDis);
   await ensureTable(db);
+  await ensureCortes(db);
   const prisma = getPrisma(db);
 
-  const scan = scanErrorLogs();
-  const logConfigured = scan.files.some((f) => f.exists);
-
-  if (opts.sync !== false && scan.entries.length) {
-    for (const e of scan.entries) {
-      await prisma.$executeRawUnsafe(
-        `INSERT INTO aud_incidencias
+  const scan = opts.sync === false
+    ? scanErrorLogs(await leerCortes(prisma))
+    : await prisma.$transaction(async (tx) => {
+      // Impide que un escaneo en curso reactive incidencias después del reinicio.
+      const lote = scanErrorLogs(await leerCortes(tx, true));
+      for (const e of lote.entries) {
+        await tx.$executeRawUnsafe(
+          `INSERT INTO aud_incidencias
           (Inc_Fingerprint, Inc_Nivel, Inc_Titulo, Inc_Mensaje, Inc_Archivo, Inc_Linea,
            Inc_Primera_Vez, Inc_Ultima_Vez, Inc_Ocurrencias, Inc_Estado, Inc_Fuente, Inc_Proyecto, Inc_Est)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'Nueva', ?, ?, 'A')
@@ -556,25 +627,27 @@ export async function listIncidencias(
            Inc_Mensaje = VALUES(Inc_Mensaje),
            Inc_Archivo = VALUES(Inc_Archivo),
            Inc_Linea = VALUES(Inc_Linea),
-           Inc_Ultima_Vez = GREATEST(Inc_Ultima_Vez, VALUES(Inc_Ultima_Vez)),
-           Inc_Ocurrencias = GREATEST(Inc_Ocurrencias, VALUES(Inc_Ocurrencias)),
+           Inc_Ultima_Vez = IF(Inc_Est = 'I', VALUES(Inc_Ultima_Vez), GREATEST(Inc_Ultima_Vez, VALUES(Inc_Ultima_Vez))),
+           Inc_Ocurrencias = IF(Inc_Est = 'I', VALUES(Inc_Ocurrencias), GREATEST(Inc_Ocurrencias, VALUES(Inc_Ocurrencias))),
            Inc_Fuente = VALUES(Inc_Fuente),
            Inc_Proyecto = COALESCE(VALUES(Inc_Proyecto), Inc_Proyecto),
            Inc_Est = 'A'`,
-        e.fingerprint,
-        e.nivel,
-        e.titulo.slice(0, 255),
-        e.mensaje,
-        e.archivo,
-        e.linea,
-        e.cuando,
-        e.cuando,
-        e.ocurrencias,
-        e.fuente,
-        e.proyecto
-      );
-    }
-  }
+          e.fingerprint,
+          e.nivel,
+          e.titulo.slice(0, 255),
+          e.mensaje,
+          e.archivo,
+          e.linea,
+          e.cuando,
+          e.cuando,
+          e.ocurrencias,
+          e.fuente,
+          e.proyecto
+        );
+      }
+      return lote;
+    }, { maxWait: 15000, timeout: 90000 });
+  const logConfigured = scan.files.some((f) => f.exists);
 
   const params: Array<string | number> = [];
   const where: string[] = ["Inc_Est = 'A'"];

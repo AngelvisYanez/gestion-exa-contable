@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -133,6 +133,12 @@ export default function IncidenciasPage() {
   const [kpis, setKpis] = useState<Kpis | null>(null);
   const [logFiles, setLogFiles] = useState<LogFile[]>([]);
   const [logConfigured, setLogConfigured] = useState(true);
+  const [reinicioOpen, setReinicioOpen] = useState(false);
+  const [proyectoReinicio, setProyectoReinicio] = useState("");
+  const [reiniciando, setReiniciando] = useState(false);
+  const [reinicioError, setReinicioError] = useState("");
+  const [reinicioOk, setReinicioOk] = useState("");
+  const peticionBandeja = useRef(0);
   const [filtroEstado, setFiltroEstado] = useState("todos");
   const [filtroNivel, setFiltroNivel] = useState("todos");
   const [filtroProyecto, setFiltroProyecto] = useState("todos");
@@ -198,6 +204,7 @@ export default function IncidenciasPage() {
   const [solucionError, setSolucionError] = useState("");
 
   const load = useCallback(async () => {
+    const peticion = ++peticionBandeja.current;
     setLoading(true);
     setError("");
     try {
@@ -211,6 +218,7 @@ export default function IncidenciasPage() {
         `&q=${encodeURIComponent(q)}&assignees=${canAssignTask ? "1" : "0"}`;
       const res = await fetch(url);
       const j = await res.json();
+      if (peticion !== peticionBandeja.current) return;
       if (!j.success) throw new Error(j.message || "Error al cargar incidencias");
       setRows(j.incidencias || []);
       setAsignables(j.asignables || []);
@@ -218,16 +226,41 @@ export default function IncidenciasPage() {
       setLogFiles(j.logFiles || []);
       setLogConfigured(!!j.logConfigured);
     } catch (e) {
+      if (peticion !== peticionBandeja.current) return;
       setKpis(null);
       setError(e instanceof Error ? e.message : "Error");
     } finally {
-      setLoading(false);
+      if (peticion === peticionBandeja.current) setLoading(false);
     }
   }, [db, filtroEstado, filtroNivel, filtroProyecto, fechaDesde, fechaHasta, q, canAssignTask]);
 
   useEffect(() => {
     void load();
   }, [load]);
+
+  const reiniciarBandeja = async () => {
+    if (!proyectoReinicio || reiniciando) return;
+    setReiniciando(true);
+    setReinicioError("");
+    try {
+      const res = await fetch("/api/incidencias", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "reiniciar", Ses_Dat_Dis: db, proyecto: proyectoReinicio }),
+      });
+      const resultado = await res.json();
+      if (!res.ok || !resultado.success) throw new Error(resultado.message || "No se pudo reiniciar la bandeja.");
+      setReinicioOpen(false);
+      setReinicioOk(resultado.archivadas === 1
+        ? "Bandeja reiniciada. Se archivó 1 incidencia."
+        : `Bandeja reiniciada. Se archivaron ${resultado.archivadas} incidencias.`);
+      await load();
+    } catch (e) {
+      setReinicioError(e instanceof Error ? e.message : "No se pudo reiniciar la bandeja.");
+    } finally {
+      setReiniciando(false);
+    }
+  };
 
   const pager = usePagination(rows, {
     initialSize: 12,
@@ -480,9 +513,20 @@ export default function IncidenciasPage() {
             <RefreshCw className={loading ? "animate-spin" : ""} />
             Escanear
           </Button>
+          {canManage && (
+            <Button type="button" variant="outline" className="h-9" disabled={loading || reiniciando} onClick={() => {
+              setProyectoReinicio(filtroProyecto === "todos" ? "" : filtroProyecto);
+              setReinicioError("");
+              setReinicioOk("");
+              setReinicioOpen(true);
+            }}>
+              Reiniciar incidencias
+            </Button>
+          )}
           <ViewModeToggle value={viewMode} onChange={setViewMode} className="ml-auto" />
         </FilterBar>
 
+        {reinicioOk && <p className="mb-4 text-sm text-muted-foreground" role="status">{reinicioOk}</p>}
         {error && (
           <div className="mb-4">
             <Alert variant="destructive">{error}</Alert>
@@ -743,6 +787,33 @@ export default function IncidenciasPage() {
           </div>
         )}
       </main>
+
+      <Dialog open={reinicioOpen} onOpenChange={(open) => !reiniciando && setReinicioOpen(open)}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>Reiniciar incidencias</DialogTitle>
+            <DialogDescription>
+              Archiva las incidencias nuevas sin tarea del proyecto elegido en la base actual.
+              La bandeja admitirá errores registrados a partir del reinicio.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-2">
+            <Label htmlFor="proyecto-reinicio">Proyecto</Label>
+            <Select id="proyecto-reinicio" value={proyectoReinicio} onChange={(e) => setProyectoReinicio(e.target.value)} disabled={reiniciando}>
+              <option value="">Selecciona un proyecto</option>
+              <option value="ofsercont">EXA Ofsercont</option>
+              <option value="relavera">EXA Relavera</option>
+            </Select>
+          </div>
+          {reinicioError && <Alert variant="destructive">{reinicioError}</Alert>}
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => setReinicioOpen(false)} disabled={reiniciando}>Cancelar</Button>
+            <Button type="button" onClick={() => void reiniciarBandeja()} disabled={reiniciando || !proyectoReinicio}>
+              {reiniciando ? "Reiniciando…" : "Archivar y reiniciar"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <Dialog open={!!taskOpen} onOpenChange={(o) => !o && !taskSaving && setTaskOpen(null)}>
         <DialogContent className="max-w-lg">
