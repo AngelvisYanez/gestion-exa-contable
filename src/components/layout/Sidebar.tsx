@@ -7,6 +7,7 @@ import { usePathname } from "next/navigation";
 import {
   Activity,
   AlertTriangle,
+  Bot,
   Building2,
   CalendarDays,
   ChevronLeft,
@@ -136,6 +137,12 @@ const navGroups: NavGroup[] = [
         label: "WhatsApp",
         permission: "whatsapp.ver",
         icon: <MessageCircle className="w-[17px] h-[17px]" strokeWidth={1.8} />,
+      },
+      {
+        href: "/configuracion/agente-tickets",
+        label: "Agente de tickets",
+        permission: "configuracion.administrar",
+        icon: <Bot className="w-[17px] h-[17px]" strokeWidth={1.8} />,
       },
     ],
   },

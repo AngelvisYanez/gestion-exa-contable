@@ -35,6 +35,7 @@ import { evidenciaLabel } from "@/lib/evidencia-files";
 import { AdjuntoPreviewDialog, esPdfAdjunto, type AdjuntoPreview } from "@/components/tareas/adjunto-preview-dialog";
 import { ShareMenu, type CompartirEstado } from "@/components/tareas/share-menu";
 import { ticketDetailUrl } from "@/lib/detail-link";
+import { TicketAgentePanel } from "@/components/tareas/ticket-agente-panel";
 
 type AvanceTicket = {
   Ava_Cod: number;
@@ -382,6 +383,10 @@ export function TicketDetalleDialog({ ticket, onClose, onReabrir, onRegistrarAva
                   </div>
                 )}
               </div>
+
+              {ticCod > 0 ? (
+                <TicketAgentePanel ticCod={ticCod} dbOrigen={ticket?.Db_Origen || db} />
+              ) : null}
 
               <section>
                 <h3 className="mb-1.5 text-xs font-bold uppercase tracking-wide text-muted-foreground">

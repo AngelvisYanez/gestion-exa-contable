@@ -45,6 +45,7 @@ Los desarrolladores solo ven tareas asignadas a su ficha en `personal` (match po
 | `/configuracion/general` | Encargado | Proyecto, equipo, notificaciones y dominio |
 | `/configuracion/incidencias` | Encargado | Monitor de errores EXA → generar/asignar tareas |
 | `/configuracion/examonitor` | Encargado | Politicas ExaMonitor (capturas, horario, retencion) |
+| `/configuracion/agente-tickets` | Encargado | Reglas del agente de tickets (IA, Cursor, WhatsApp) |
 | `/mis-tareas` | Todos | Tareas asignadas al usuario |
 
 En **Configuracion > Usuarios**, el encargado puede filtrar usuarios por rol y restringir
