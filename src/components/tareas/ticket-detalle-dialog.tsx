@@ -33,6 +33,7 @@ import { AdjuntoPreviewDialog, esPdfAdjunto, type AdjuntoPreview } from "@/compo
 import { ShareMenu, type CompartirEstado } from "@/components/tareas/share-menu";
 import { ticketDetailUrl } from "@/lib/detail-link";
 import { TicketAgentePanel } from "@/components/tareas/ticket-agente-panel";
+import { TicketDiagnosticoPanel } from "@/components/tareas/ticket-diagnostico-panel";
 
 type AvanceTicket = {
   Ava_Cod: number;
@@ -49,6 +50,7 @@ type Props = {
   onReabrir?: () => Promise<boolean>;
   onRegistrarAvance?: (t: Tarea) => void;
   onConvertirTarea?: (t: Tarea) => void;
+  mios?: boolean;
 };
 
 const CAPTURA_DIAS = [1, 3, 7, 15, 30, 90] as const;
@@ -109,7 +111,7 @@ function textoParaCompartir(ticket: Tarea, avances: AvanceTicket[]) {
   return lineas.join("\n");
 }
 
-export function TicketDetalleDialog({ ticket, onClose, onReabrir, onRegistrarAvance, onConvertirTarea }: Props) {
+export function TicketDetalleDialog({ ticket, onClose, onReabrir, onRegistrarAvance, onConvertirTarea, mios = false }: Props) {
   const { db, user } = useAuth();
   const [reabriendo, setReabriendo] = useState(false);
   const [errorReabrir, setErrorReabrir] = useState("");
@@ -145,6 +147,8 @@ export function TicketDetalleDialog({ ticket, onClose, onReabrir, onRegistrarAva
     setPreview(null);
   }, [ticketKey]);
   const avancesActuales = avancesKey === ticketKey ? avances : [];
+  const avanceCierre = cerrado && avancesActuales.find((avance) => avance.Ava_Porcentaje >= 100);
+  const evidenciasSolucion = ticket?.Adjuntos_Exa?.filter((archivo) => archivo.tipo === "solucion") ?? [];
 
   const textoCompartir = () => ticket ? textoParaCompartir(ticket, avancesActuales) : "";
 
@@ -212,7 +216,7 @@ export function TicketDetalleDialog({ ticket, onClose, onReabrir, onRegistrarAva
     return () => {
       cancel = true;
     };
-  }, [open, ticCod, db, ticket?.Db_Origen, ticketKey]);
+  }, [open, ticCod, db, ticket?.Db_Origen, ticket?.Ava_Porcentaje, ticket?.Tar_Estado, ticketKey]);
 
   useEffect(() => {
     if (!open || !isManager || !ticCod || tab !== "capturas") return;
@@ -301,8 +305,8 @@ export function TicketDetalleDialog({ ticket, onClose, onReabrir, onRegistrarAva
             <TabsList
               aria-label="Secciones del ticket"
               className={cn(
-                "grid h-auto gap-1 overflow-visible sm:max-w-lg",
-                isManager ? "grid-cols-2 min-[380px]:grid-cols-4" : "grid-cols-3"
+                "grid h-auto grid-cols-2 gap-1 overflow-visible sm:max-w-2xl",
+                isManager ? "sm:grid-cols-5" : "sm:grid-cols-4"
               )}
             >
               <TabsTrigger value="detalle" className="min-w-0 gap-1.5 px-2">
@@ -315,6 +319,9 @@ export function TicketDetalleDialog({ ticket, onClose, onReabrir, onRegistrarAva
                   Agente
                 </TabsTrigger>
               )}
+              <TabsTrigger value="diagnostico" className="whitespace-normal text-center text-xs sm:text-sm">
+                Diagnóstico y solución
+              </TabsTrigger>
               <TabsTrigger value="timeline" className="min-w-0 gap-1.5 px-2">
                 <History className="hidden size-4 shrink-0 sm:block" />
                 Historial
@@ -548,6 +555,47 @@ export function TicketDetalleDialog({ ticket, onClose, onReabrir, onRegistrarAva
                 <TicketAgentePanel key={ticketKey} ticCod={ticCod} dbOrigen={ticket?.Db_Origen || db} />
               </TabsContent>
             )}
+
+            <TabsContent value="diagnostico" className="mt-4 space-y-4">
+              {ticket?.Db_Origen && (
+                <TicketDiagnosticoPanel key={ticketKey} id={ticCod} origen={ticket.Db_Origen} mios={mios} />
+              )}
+              <section className="space-y-2 rounded-xl border border-border/70 p-3">
+                <h3 className="text-sm font-semibold">Solución aplicada</h3>
+                {tareaVinculada > 0 ? (
+                  <p className="text-sm text-muted-foreground">
+                    Consulta la solución en la{" "}
+                    <a className="font-medium underline" href={`/tareas?detalle=${tareaVinculada}`}>tarea #{tareaVinculada}</a>.
+                  </p>
+                ) : avanceCierre ? (
+                  <>
+                    <p className="text-xs text-muted-foreground">
+                      {avanceCierre.Autor}{avanceCierre.Ava_Fecha && ` · ${fmtFechaHoraZona(avanceCierre.Ava_Fecha)}`}
+                    </p>
+                    <RichTextHtml html={avanceCierre.realizado} />
+                    {avanceCierre.adjuntos.map((archivo) => (
+                      <a key={archivo.ruta} href={archivo.url} target="_blank" rel="noreferrer"
+                        className="block break-words text-sm underline">{archivo.nombre}</a>
+                    ))}
+                  </>
+                ) : (
+                  <p className="text-sm text-muted-foreground">
+                    {cerrado ? "No hay un avance de cierre registrado en Gestión." :
+                      "Registra la corrección realizada y sus evidencias en el avance de cierre al 100 %."}
+                  </p>
+                )}
+                {evidenciasSolucion.length > 0 && (
+                  <ul className="space-y-1 text-sm">
+                    {evidenciasSolucion.map((archivo) => (
+                      <li key={archivo.ruta}>
+                        <a href={archivo.url} target="_blank" rel="noreferrer"
+                          className="break-words underline">{archivo.nombre}</a>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </section>
+            </TabsContent>
 
             <TabsContent value="timeline" className="mt-0">
               {timeline.length === 0 ? (

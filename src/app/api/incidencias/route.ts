@@ -3,6 +3,7 @@ import { getSessionFromRequest } from "@/lib/auth/session";
 import { hasRolePermission } from "@/lib/auth/role-permissions";
 import { publishAsignacion, publishEvent } from "@/lib/events";
 import { tareaContexto } from "@/lib/event-context";
+import { GeminiGenerationError } from "@/lib/brief/gemini";
 import { tasksDbDis } from "@/lib/empresa";
 import {
   analizarIncidencia,
@@ -193,6 +194,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ success: false, message: "Accion desconocida" }, { status: 400 });
   } catch (err) {
     const mensaje = err instanceof Error ? err.message : "Error";
-    return NextResponse.json({ success: false, message: mensaje }, { status: 500 });
+    const status = err instanceof GeminiGenerationError ? err.status : 500;
+    return NextResponse.json({ success: false, message: mensaje }, { status });
   }
 }

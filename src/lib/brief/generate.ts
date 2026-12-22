@@ -4,7 +4,7 @@ import { getPrisma, sanitizeDbDis } from "@/lib/db";
 import { publishEvent } from "@/lib/events";
 import { buildBriefMarkdown, type BriefTipo } from "./build-brief";
 import { buildCodeContext, buildGeminiBriefPrompt } from "./context";
-import { generateWithGemini, getGeminiConfig, validateBriefMarkdown } from "./gemini";
+import { GEMINI_OPERATION_TIMEOUT_MS, generateWithGemini, getGeminiConfig, validateBriefMarkdown } from "./gemini";
 import { scanOfsercontModule } from "./ofsercont-scan";
 import { writeBriefPdf } from "./pdf";
 import { saveEvidenciaBytes } from "@/lib/captures";
@@ -223,37 +223,48 @@ export async function generateTareaBrief(input: GenerateBriefInput): Promise<Gen
       scan,
       chunks,
     });
-    const gen = await generateWithGemini({ system, user, retries: 1 });
+    const deadline = performance.now() + GEMINI_OPERATION_TIMEOUT_MS;
+    const gen = await generateWithGemini({ system, user, profile: "technical", deadline });
     llmMeta.used = true;
-    llmMeta.model = gen.model;
     llmMeta.filesUsed = chunks.length;
 
     if (gen.ok) {
       let text = gen.text.replace(/^```(?:markdown|md)?\s*/i, "").replace(/\s*```$/i, "").trim();
+      let model = gen.model;
       let check = validateBriefMarkdown(text);
-      if (!check.ok) {
+      let repairError: string | undefined;
+      if (!check.ok && deadline - performance.now() >= 5_000) {
         const repair = await generateWithGemini({
           system:
             "Corrige el brief Markdown. Conserva el contenido util y completa las secciones faltantes. Responde solo Markdown.",
           user: `Secciones faltantes o debiles: ${check.missing.join("; ")}\n\nBrief actual:\n${text}`,
-          retries: 0,
+          model,
+          deadline,
         });
         if (repair.ok) {
-          text = repair.text.replace(/^```(?:markdown|md)?\s*/i, "").replace(/\s*```$/i, "").trim();
-          check = validateBriefMarkdown(text);
+          const repairedText = repair.text.replace(/^```(?:markdown|md)?\s*/i, "").replace(/\s*```$/i, "").trim();
+          const repairedCheck = validateBriefMarkdown(repairedText);
+          if (repairedCheck.ok || (text.length <= 600 && repairedText.length > 600)) {
+            text = repairedText;
+            check = repairedCheck;
+            model = repair.model;
+          }
+        } else {
+          repairError = repair.error;
         }
       }
       if (check.ok || text.length > 600) {
         md = text;
         llmMeta.ok = true;
-        llmMeta.note = `Gemini ${gen.model}: ${ctxNote}`;
+        llmMeta.model = model;
+        llmMeta.note = `Gemini ${model}: ${ctxNote}`;
       } else {
-        llmMeta.error = `Respuesta incompleta (${check.missing.join(", ")})`;
-        llmMeta.note = `Gemini respondio pero fallo validacion; se uso plantilla. ${ctxNote}`;
+        llmMeta.error = repairError ?? "La respuesta de IA estaba incompleta.";
+        llmMeta.note = `Se usó la plantilla local con el inventario. ${llmMeta.error}`;
       }
     } else {
       llmMeta.error = gen.error;
-      llmMeta.note = `Gemini fallo (${gen.error || "error"}); se uso plantilla. ${ctxNote}`;
+      llmMeta.note = `Se usó la plantilla local con el inventario. ${gen.error}`;
     }
   }
 
@@ -274,7 +285,7 @@ export async function generateTareaBrief(input: GenerateBriefInput): Promise<Gen
     );
     if (llmMeta.used && llmMeta.error) {
       md =
-        `> **Nota:** No se pudo completar con Gemini (${llmMeta.error}). Brief plantilla + inventario.\n\n` +
+        `> **Nota:** Se usó la plantilla local con el inventario. ${llmMeta.error}\n\n` +
         md;
     }
   }

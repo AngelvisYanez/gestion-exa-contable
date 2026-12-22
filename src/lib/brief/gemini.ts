@@ -1,5 +1,5 @@
 /**
- * Cliente Gemini (Google AI) para briefs de desarrollo.
+ * Cliente Gemini (Google AI) para briefs y análisis de soporte.
  * Modelo por defecto: gemini-3.8-flash (familia Gemini 3).
  */
 
@@ -7,7 +7,15 @@ export type GeminiConfig = {
   enabled: boolean;
   apiKey: string;
   model: string;
+  fallbackModel: string;
 };
+
+export const GEMINI_OPERATION_TIMEOUT_MS = 55_000;
+const ATTEMPT_TIMEOUT_MS = 25_000;
+const FALLBACK_DELAY_MS = 250;
+const MAX_RETRY_AFTER_MS = 2_000;
+const TRANSIENT_STATUSES = new Set([408, 429, 500, 502, 503, 504]);
+const UNAVAILABLE_MESSAGE = "El análisis con IA no está disponible en este momento. Vuelve a intentarlo en unos minutos.";
 
 export function getGeminiConfig(): GeminiConfig {
   const apiKey = (
@@ -23,29 +31,52 @@ export function getGeminiConfig(): GeminiConfig {
     process.env.BRIEF_LLM_MODEL ||
     "gemini-3.8-flash"
   ).trim();
-  return { enabled, apiKey, model };
+  const fallbackModel = (process.env.GEMINI_FALLBACK_MODEL ?? "gemini-3.6-flash").trim();
+  return { enabled, apiKey, model, fallbackModel };
 }
 
-export type GeminiGenerateResult = {
-  ok: boolean;
-  text: string;
+type GeminiGenerateResult = {
   model: string;
-  error?: string;
   attempts: number;
-};
+} & (
+  | { ok: true; text: string; error?: never }
+  | { ok: false; text: ""; error: string; status: 502 | 503 }
+);
+
+export class GeminiGenerationError extends Error {
+  constructor(message: string, readonly status: 502 | 503) {
+    super(message);
+  }
+}
+
+type AttemptResult =
+  | { ok: true; text: string }
+  | { ok: false; status: number; retryAfterMs?: number };
+
+function retryAfterMs(value: string | null): number {
+  if (!value) return FALLBACK_DELAY_MS;
+  if (/^\d+$/.test(value)) return Number(value) * 1_000;
+  const date = Date.parse(value);
+  return Number.isFinite(date) ? Math.max(0, date - Date.now()) : FALLBACK_DELAY_MS;
+}
+
+function failureMessage(status: number): string {
+  if (TRANSIENT_STATUSES.has(status)) return UNAVAILABLE_MESSAGE;
+  if (status === 401 || status === 403) return "El proveedor de IA rechazó el acceso. Contacta al administrador.";
+  if (status === 400 || status === 404 || status === 422) return "El proveedor de IA rechazó la solicitud. Contacta al administrador.";
+  return "No se pudo obtener una respuesta válida del proveedor de IA.";
+}
 
 function extractText(payload: unknown): string {
   const p = payload as {
     candidates?: Array<{
       content?: { parts?: Array<{ text?: string }> };
-      finishReason?: string;
     }>;
-    error?: { message?: string };
   };
-  if (p?.error?.message) throw new Error(p.error.message);
-  const parts = p?.candidates?.[0]?.content?.parts || [];
+  const parts = p?.candidates?.[0]?.content?.parts;
+  if (!Array.isArray(parts)) return "";
   return parts
-    .map((x) => x.text || "")
+    .map((part) => typeof part?.text === "string" ? part.text : "")
     .join("")
     .trim();
 }
@@ -56,7 +87,7 @@ async function callGeminiOnce(opts: {
   system: string;
   user: string;
   timeoutMs: number;
-}): Promise<string> {
+}): Promise<AttemptResult> {
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(opts.model)}:generateContent`;
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), opts.timeoutMs);
@@ -85,16 +116,16 @@ async function callGeminiOnce(opts: {
         },
       }),
     });
-    const json = (await res.json()) as unknown;
     if (!res.ok) {
-      const msg =
-        (json as { error?: { message?: string } })?.error?.message ||
-        `Gemini HTTP ${res.status}`;
-      throw new Error(msg);
+      void res.body?.cancel().catch(() => {});
+      return { ok: false, status: res.status, retryAfterMs: retryAfterMs(res.headers.get("Retry-After")) };
     }
-    const text = extractText(json);
-    if (!text) throw new Error("Gemini devolvio respuesta vacia");
-    return text;
+    const text = extractText(await res.json());
+    return text ? { ok: true, text } : { ok: false, status: 200 };
+  } catch (error) {
+    // Fetch usa TypeError para errores de transporte y AbortError al expirar.
+    if (ctrl.signal.aborted) return { ok: false, status: 408 };
+    return { ok: false, status: error instanceof TypeError ? 503 : 200 };
   } finally {
     clearTimeout(timer);
   }
@@ -103,44 +134,59 @@ async function callGeminiOnce(opts: {
 export async function generateWithGemini(opts: {
   system: string;
   user: string;
-  retries?: number;
+  profile?: "support" | "technical";
+  model?: string;
+  deadline?: number;
+  retries?: 0;
 }): Promise<GeminiGenerateResult> {
   const cfg = getGeminiConfig();
-  if (!cfg.enabled || !cfg.apiKey) {
+  // El perfil lo decide el servidor a partir del flujo y la evidencia disponible.
+  const preferSupportModel = !opts.model && opts.profile === "support" && cfg.fallbackModel !== "";
+  const model = opts.model ?? (preferSupportModel ? cfg.fallbackModel : cfg.model);
+  const alternative = preferSupportModel ? cfg.model : cfg.fallbackModel;
+  if (!cfg.enabled) {
     return {
       ok: false,
       text: "",
-      model: cfg.model,
-      error: "Gemini desactivado o sin GEMINI_API_KEY",
+      model,
+      error: "La generación con IA no está configurada.",
+      status: 502,
       attempts: 0,
     };
   }
 
-  const retries = Math.max(0, Math.min(2, opts.retries ?? 1));
-  let lastErr = "";
-  for (let attempt = 1; attempt <= retries + 1; attempt++) {
-    try {
-      const text = await callGeminiOnce({
-        apiKey: cfg.apiKey,
-        model: cfg.model,
-        system: opts.system,
-        user: opts.user,
-        timeoutMs: 90000,
-      });
-      return { ok: true, text, model: cfg.model, attempts: attempt };
-    } catch (e) {
-      lastErr = e instanceof Error ? e.message : "Error Gemini";
-      if (attempt <= retries) {
-        await new Promise((r) => setTimeout(r, 800 * attempt));
-      }
-    }
+  const deadline = opts.deadline ?? performance.now() + GEMINI_OPERATION_TIMEOUT_MS;
+  // El Agente de tickets pide un único intento y aplica su propia alternativa local.
+  const models = opts.retries !== 0 && alternative && alternative !== model ? [model, alternative] : [model];
+  let attempts = 0;
+  let lastModel = model;
+  let status = 408;
+  for (const candidate of models) {
+    const timeLeft = deadline - performance.now();
+    if (timeLeft < 1) break;
+    attempts++;
+    lastModel = candidate;
+    const result = await callGeminiOnce({
+      apiKey: cfg.apiKey,
+      model: candidate,
+      system: opts.system,
+      user: opts.user,
+      timeoutMs: Math.min(ATTEMPT_TIMEOUT_MS, timeLeft),
+    });
+    if (result.ok) return { ...result, model: candidate, attempts };
+    status = result.status;
+    const delay = result.retryAfterMs ?? FALLBACK_DELAY_MS;
+    if (!TRANSIENT_STATUSES.has(status) || attempts === models.length ||
+        delay > MAX_RETRY_AFTER_MS || delay >= deadline - performance.now()) break;
+    if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
   }
   return {
     ok: false,
     text: "",
-    model: cfg.model,
-    error: lastErr,
-    attempts: retries + 1,
+    model: lastModel,
+    error: failureMessage(status),
+    status: TRANSIENT_STATUSES.has(status) ? 503 : 502,
+    attempts,
   };
 }
 

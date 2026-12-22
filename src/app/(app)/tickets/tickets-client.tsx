@@ -1321,6 +1321,7 @@ export default function TicketsPage({ mode = "all" }: { mode?: "all" | "mine" })
 
         <TicketDetalleDialog
           ticket={detalleTicket ? ticketAsTarea(detalleTicket) : null}
+          mios={isMine}
           onClose={() => { setDetalleCod(null); setDetalleDb(null); setLinkedTicket(null); clearDetailLink("db"); }}
           onReabrir={puedeReabrir && detalleTicket ? async () => {
             const reabierto = await setEstado(detalleTicket, "En Proceso", "reabrir");

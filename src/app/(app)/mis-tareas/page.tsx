@@ -811,6 +811,7 @@ export default function MisTareasPage() {
 
         <TicketDetalleDialog
           ticket={detalleTicket}
+          mios
           onClose={() => setDetalleKey(null)}
           onRegistrarAvance={canAdvanceTicket ? (t) => setAvanceKey(workItemKey(t)) : undefined}
         />

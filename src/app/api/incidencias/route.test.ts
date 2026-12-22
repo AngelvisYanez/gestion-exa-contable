@@ -88,6 +88,7 @@ it("guarda, audita y restablece los permisos y aplica sus cambios a la bandeja t
   const imports: unknown[][] = [];
   const updates: unknown[][] = [];
   const archivados: unknown[][] = [];
+  const analisisEventos: unknown[][] = [];
   let corteOfsercont: bigint | null = null;
   const executeRaw = async (sql: string, ...params: unknown[]) => {
     if (sql.includes("INSERT INTO aud_panel_permisos_rol")) stored.set(String(params[1]), Number(params[2]));
@@ -95,6 +96,7 @@ it("guarda, audita y restablece los permisos y aplica sus cambios a la bandeja t
     if (sql.includes("INSERT INTO aud_panel_auditoria")) audit.push(params);
     if (/INSERT INTO aud_incidencias\s/.test(sql)) imports.push(params);
     if (sql.includes("UPDATE aud_incidencias SET Inc_Estado")) updates.push(params);
+    if (sql.includes("INSERT INTO aud_incidencias_eventos")) analisisEventos.push(params);
     if (sql.includes("UPDATE aud_incidencias_cortes SET ofsercont")) corteOfsercont = BigInt(Number(params[0]));
     if (sql.includes("UPDATE aud_incidencias SET Inc_Est = 'I'")) archivados.push(params);
     return 1;
@@ -104,6 +106,9 @@ it("guarda, audita y restablece los permisos y aplica sus cambios a la bandeja t
       return [...stored].map(([Perm_Codigo, Perm_Habilitado]) => ({ Perm_Codigo, Perm_Habilitado }));
     }
     if (sql.includes("FROM aud_incidencias_cortes")) return [{ ofsercont: corteOfsercont, relavera: null }];
+    if (sql.includes("FROM aud_incidencias WHERE Inc_Cod = ? AND Inc_Est = 'A' LIMIT 1")) {
+      return [{ Inc_Cod: 42, Inc_Titulo: "Aviso de prueba", Inc_Proyecto: "ofsercont", Inc_Solucion: null }];
+    }
     return [];
   };
   Object.defineProperties(prisma, {
@@ -168,6 +173,45 @@ it("guarda, audita y restablece los permisos y aplica sus cambios a la bandeja t
   writeFileSync(log, "[08-Dec-2026 12:00:00] PHP Warning: Viejo in /ofsercont/ejemplo.php on line 10\n");
   assert.equal((await GET(request(api, operator))).status, 200);
   assert.equal(imports.length, 1);
+
+  const geminiEnv = {
+    GEMINI_API_KEY: "test-key",
+    GEMINI_MODEL: "principal",
+    GEMINI_FALLBACK_MODEL: "respaldo",
+    BRIEF_LLM_ENABLED: "1",
+  };
+  const oldGeminiEnv = Object.fromEntries(Object.keys(geminiEnv).map((key) => [key, process.env[key]]));
+  Object.assign(process.env, geminiEnv);
+  t.after(() => {
+    for (const [key, value] of Object.entries(oldGeminiEnv)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+  const geminiFetch = t.mock.method(globalThis, "fetch", async (url: string) => {
+    assert.match(url, /^https:\/\/generativelanguage\.googleapis\.com\//);
+    return new Response("This model is currently experiencing high demand.", {
+      status: 503, headers: { "Retry-After": "0" },
+    });
+  });
+  const analisis = await POST(request(api, operator, { action: "analizar", Inc_Cod: 42 }));
+  assert.equal(analisis.status, 503);
+  const aviso = (await analisis.json()).message;
+  assert.match(aviso, /Vuelve a intentarlo/);
+  assert.deepEqual(analisisEventos.at(-1), ["analisis_error", aviso, null, 42]);
+  assert.equal(updates.length, 1);
+
+  const resuelta = await POST(request(api, operator, { ...changeStatus, estado: "Resuelta" }));
+  assert.equal(resuelta.status, 200);
+  const solucion = await resuelta.json();
+  assert.equal(solucion.Inc_Estado, "Resuelta");
+  assert.match(solucion.Inc_Solucion, /Revisión manual pendiente/);
+  assert.doesNotMatch(solucion.Inc_Solucion, /high demand/);
+  assert.equal(updates.at(-1)?.[0], solucion.Inc_Solucion);
+  assert.deepEqual(
+    geminiFetch.mock.calls.map(({ arguments: [url] }) => url.split("/").at(-1)),
+    ["respaldo:generateContent", "principal:generateContent", "respaldo:generateContent", "principal:generateContent"],
+  );
 
   const reset = await postUsuarios(request(usersApi, manager, { action: "reset_permissions", rol: "developer" }));
   assert.equal(reset.status, 200);
