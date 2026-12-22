@@ -77,10 +77,27 @@ function nivelTone(nivel: string) {
   return "muted" as const;
 }
 
-function resumenEmpresas(incidencia: Incidencia) {
+function etiquetaConfianza(c: Incidencia["ips"][number]["confianza"]) {
+  if (c === "confirmada") return { texto: "Confirmada", tone: "success" as const };
+  if (c === "probable") return { texto: "Probable", tone: "warning" as const };
+  if (c === "compartida") return { texto: "IP compartida", tone: "danger" as const };
+  return { texto: "Sin dato", tone: "muted" as const };
+}
+
+function resumenIps(incidencia: Incidencia) {
+  const ips = incidencia.ips ?? [];
+  if (!ips.length) return null;
+  return ips.length === 1 ? "IP " + ips[0].ip : ips.length + " IPs";
+}
+
+function ResumenEmpresas({ incidencia, className }: { incidencia: Incidencia; className?: string }) {
   const total = incidencia.empresasAfectadas.length;
-  if (total === 0) return "Empresa sin identificar";
-  return total === 1 ? "1 empresa afectada" : `${total} empresas afectadas`;
+  if (total === 0) return null;
+  return (
+    <span className={cn("text-xs text-muted-foreground", className)}>
+      {total === 1 ? "1 empresa afectada" : `${total} empresas afectadas`}
+    </span>
+  );
 }
 
 function estadoTone(estado: string) {
@@ -105,6 +122,7 @@ function prioridadSugerida(nivel: string) {
 function proyectoTone(proyecto: string | null | undefined) {
   if (proyecto === "relavera") return "secondary" as const;
   if (proyecto === "ofsercont") return "info" as const;
+  if (proyecto === "erp") return "default" as const;
   return "muted" as const;
 }
 
@@ -486,6 +504,7 @@ export default function IncidenciasPage() {
             <option value="todos">Todos los proyectos</option>
             <option value="ofsercont">EXA Ofsercont</option>
             <option value="relavera">EXA Relavera</option>
+            <option value="erp">ERP Exa Contable</option>
           </Select>
           <label className="flex w-full items-center gap-2 text-xs text-muted-foreground sm:w-auto">
             Desde
@@ -558,7 +577,10 @@ export default function IncidenciasPage() {
                       <Badge variant={proyectoTone(inc.Inc_Proyecto)}>
                         {inc.Inc_Proyecto_Label || "Sin proyecto"}
                       </Badge>
-                      <span className="text-xs text-muted-foreground">{resumenEmpresas(inc)}</span>
+                      <ResumenEmpresas incidencia={inc} />
+                      {resumenIps(inc) && (
+                        <span className="font-mono text-[11px] text-muted-foreground">{resumenIps(inc)}</span>
+                      )}
                       <Badge variant={nivelTone(inc.Inc_Nivel)}>
                         <AlertTriangle className="mr-1 size-3" />
                         {inc.Inc_Nivel}
@@ -690,7 +712,10 @@ export default function IncidenciasPage() {
                           <Badge variant={proyectoTone(inc.Inc_Proyecto)}>
                             {inc.Inc_Proyecto_Label || "Sin proyecto"}
                           </Badge>
-                          <p className="mt-1 text-xs text-muted-foreground">{resumenEmpresas(inc)}</p>
+                          <ResumenEmpresas incidencia={inc} className="mt-1 block" />
+                          {resumenIps(inc) && (
+                            <p className="font-mono text-[11px] text-muted-foreground">{resumenIps(inc)}</p>
+                          )}
                         </TableCell>
                         <TableCell data-label="Nivel">
                           <Badge variant={nivelTone(inc.Inc_Nivel)}>{inc.Inc_Nivel}</Badge>
@@ -793,6 +818,7 @@ export default function IncidenciasPage() {
               <option value="">Selecciona un proyecto</option>
               <option value="ofsercont">EXA Ofsercont</option>
               <option value="relavera">EXA Relavera</option>
+              <option value="erp">ERP Exa Contable</option>
             </Select>
           </div>
           {reinicioError && <Alert variant="destructive">{reinicioError}</Alert>}
@@ -884,24 +910,54 @@ export default function IncidenciasPage() {
                 <span>Ocurrencias: {detail.Inc_Ocurrencias}</span>
                 <span>Estado: {detail.Inc_Estado}</span>
               </div>
-              <section className="space-y-1 rounded-lg border border-border p-3">
-                <h3 className="text-sm font-semibold">Empresas afectadas</h3>
-                {detail.enLog && <p className="text-xs text-muted-foreground">Registros en el log disponible</p>}
-                <ul className="space-y-1 text-sm">
-                  {detail.empresasAfectadas.map(({ base, codigo, nombre, registros }) => (
-                    <li key={`${base}:${codigo}`} className="flex flex-wrap justify-between gap-x-3">
-                      <span>{nombre ?? `Empresa #${codigo}`} <span className="text-xs text-muted-foreground">({base})</span></span>
-                      <span className="tabular-nums">{registros}</span>
-                    </li>
-                  ))}
-                  {(detail.registrosSinEmpresa > 0 || detail.empresasAfectadas.length === 0) && (
-                    <li className="flex flex-wrap justify-between gap-x-3">
-                      <span>Empresa sin identificar</span>
-                      {detail.registrosSinEmpresa > 0 && <span className="tabular-nums">{detail.registrosSinEmpresa}</span>}
-                    </li>
-                  )}
-                </ul>
-              </section>
+              {detail.empresasAfectadas.length > 0 && (
+                <section className="space-y-1 rounded-lg border border-border p-3">
+                  <h3 className="text-sm font-semibold">Empresas afectadas</h3>
+                  <p className="text-xs text-muted-foreground">Registros con empresa en el log disponible</p>
+                  <ul className="space-y-1 text-sm">
+                    {detail.empresasAfectadas.map(({ base, codigo, nombre, registros }) => (
+                      <li key={`${base}:${codigo}`} className="flex flex-wrap justify-between gap-x-3">
+                        <span>{nombre ?? `Empresa #${codigo}`} <span className="text-xs text-muted-foreground">({base})</span></span>
+                        <span className="tabular-nums">{registros}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              )}
+              {(detail.ips?.length ?? 0) > 0 && (
+                <section className="space-y-1 rounded-lg border border-border p-3">
+                  <h3 className="text-sm font-semibold">IPs y empresa</h3>
+                  <p className="text-xs text-muted-foreground">
+                    Confirmada: empresa de la sesión del ERP o IP usada por una sola empresa. Probable: IP compartida con
+                    una sola empresa cerca de la hora del error. IP compartida: se muestran las empresas candidatas.
+                  </p>
+                  <ul className="space-y-1 text-sm">
+                    {detail.ips.map((u) => {
+                      const et = etiquetaConfianza(u.confianza);
+                      return (
+                        <li key={u.ip} className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+                          <span className="flex flex-wrap items-center gap-2">
+                            <span className="font-mono text-xs">{u.ip}</span>
+                            <Badge variant={et.tone} className="text-[10px]">{et.texto}</Badge>
+                            {u.codigo != null ? (
+                              <span>
+                                {u.nombre ?? "Empresa #" + u.codigo}{" "}
+                                <span className="text-xs text-muted-foreground">(#{u.codigo}{u.base ? ", " + u.base : ""})</span>
+                              </span>
+                            ) : u.candidatas.length > 0 ? (
+                              <span className="text-xs">
+                                Candidatas:{" "}
+                                {u.candidatas.map((c) => (c.nombre ?? "Empresa #" + c.codigo) + " (#" + c.codigo + ")").join(", ")}
+                              </span>
+                            ) : null}
+                          </span>
+                          <span className="tabular-nums" title={u.motivo}>{u.registros}</span>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </section>
+              )}
               <pre className="max-h-[55vh] overflow-auto rounded-lg border border-border bg-[#141413] p-4 text-xs leading-relaxed text-[#e8e8e4] whitespace-pre-wrap break-words">
                 {detail.Inc_Mensaje || detail.Inc_Titulo}
               </pre>

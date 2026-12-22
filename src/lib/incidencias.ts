@@ -7,6 +7,17 @@ import { allowedDatabases, getPrisma, sanitizeDbDis } from "./db";
 import { tasksEmpCod } from "./empresa";
 import { createTarea } from "./tareas";
 import { APP_TIMEZONE } from "./timezone";
+import {
+  acumularUsoIp,
+  agregarAvistamiento,
+  construirIndiceIpEmpresa,
+  cruzarIpEmpresa,
+  extraerIpClienteApache,
+  normalizarIp,
+  parsearAccesosAvisoSesion,
+  type IndiceIpEmpresa,
+  type UsoIp,
+} from "./incidencias-ip-empresa";
 
 export const INC_ESTADOS = [
   "Nueva",
@@ -17,13 +28,14 @@ export const INC_ESTADOS = [
 ] as const;
 export type IncEstado = (typeof INC_ESTADOS)[number];
 
-export const INC_PROYECTOS = ["ofsercont", "relavera"] as const;
+export const INC_PROYECTOS = ["ofsercont", "relavera", "erp"] as const;
 export type IncProyecto = (typeof INC_PROYECTOS)[number];
 type CortesIncidencias = Partial<Record<IncProyecto, Date | null>>;
 
 export function proyectoLabel(id: string | null | undefined): string {
   if (id === "ofsercont") return "EXA Ofsercont";
   if (id === "relavera") return "EXA Relavera";
+  if (id === "erp") return "ERP Exa Contable";
   return "Sin proyecto";
 }
 
@@ -35,6 +47,9 @@ export function resolveIncProyecto(
   if (!blob) return null;
   if (/relavera|erpexa\.com/.test(blob)) return "relavera";
   if (/ofsercont/.test(blob)) return "ofsercont";
+  // erp.exacontable.com (mismo servidor que Gestion). Copias: exa-erp-exacontable-error.log,
+  // EXA_MONOLOG_DIR/erp/exa-monolog.log y EXA_ERP_ACCESS_LOG.
+  if (/erp\.exacontable\.com|exa-erp-|(?:^|[\\/])erp[\\/]/.test(blob)) return "erp";
   return null;
 }
 
@@ -70,7 +85,20 @@ export type IncidenciaView = {
   Inc_Cursor_Url: string | null;
   empresasAfectadas: IncidenciaEmpresa[];
   registrosSinEmpresa: number;
+  /** IPs que provocaron el error y la empresa deducida para cada una. */
+  ips: IncidenciaIp[];
   enLog: boolean;
+};
+
+export type IncidenciaIp = {
+  ip: string;
+  registros: number;
+  codigo: number | null;
+  base: string | null;
+  nombre: string | null;
+  confianza: "confirmada" | "probable" | "compartida" | null;
+  candidatas: Array<{ codigo: number; nombre: string | null; registros: number }>;
+  motivo: string;
 };
 
 type EmpresaLog = { proyecto: IncProyecto; base: string; codigo: number };
@@ -82,6 +110,29 @@ const guayaquilLogZone = new Intl.DateTimeFormat("en-US", {
   timeZone: APP_TIMEZONE,
   timeZoneName: "longOffset",
 });
+
+/**
+ * Historial IP <-> empresa del ultimo escaneo (Monolog con Ip + access log con
+ * verificar_aviso_sesion). Se usa al cruzar errores que solo traen la IP.
+ */
+let indiceIpEmpresa: IndiceIpEmpresa = new Map();
+
+function opcionesCruceIp() {
+  const num = (v: string | undefined, def: number) => {
+    const n = Number(v);
+    return Number.isFinite(n) && n > 0 ? n : def;
+  };
+  return {
+    ventanaMin: num(process.env.EXA_IP_EMPRESA_VENTANA_MIN, 5),
+    cercanaMaxMin: num(process.env.EXA_IP_EMPRESA_CERCANA_MIN, 30),
+  };
+}
+
+function basePorDefecto(proyecto: IncProyecto | null) {
+  if (proyecto === "erp") return (process.env.EXA_ERP_DB_SCHEMA || "exa").trim();
+  if (proyecto === "ofsercont") return (process.env.EXA_OFSERCONT_DB_SCHEMA || "").trim() || null;
+  return null;
+}
 
 const MAX_BYTES = 2 * 1024 * 1024;
 // MySQL 5.5 rechaza DATETIME DEFAULT CURRENT_TIMESTAMP (error 1067).
@@ -396,17 +447,21 @@ function parseMonolog(body: string) {
       const context = JSON.parse(json) as Record<string, unknown>;
       const message = text.slice(0, index).trimEnd();
       // Keep diagnostic context while excluding session identifiers and user details.
-      const { Emp_Cod, Dat_Dis, ...diagnostic } = context;
+      const { Emp_Cod, Dat_Dis, Ip, Emp_Nom, ...diagnostic } = context;
       delete diagnostic.Usu_Cod;
       delete diagnostic.Prs_Cod;
       delete diagnostic.Ses_Cod;
       const cleaned = Object.keys(diagnostic).length ? ` ${JSON.stringify(diagnostic)}` : "";
-      return { message, body: `${header}${message}${cleaned}`, codigo: Emp_Cod, base: Dat_Dis, exception: diagnostic.exception };
+      return {
+        message, body: `${header}${message}${cleaned}`, codigo: Emp_Cod, base: Dat_Dis, exception: diagnostic.exception,
+        ip: typeof Ip === "string" ? normalizarIp(Ip) : null,
+        nombre: typeof Emp_Nom === "string" && Emp_Nom.trim() ? Emp_Nom.trim().slice(0, 180) : null,
+      };
     } catch {
       // Keep legacy messages readable when the formatter's context is incomplete.
     }
   }
-  return { message: messageAndContext, body, codigo: undefined, base: undefined, exception: undefined };
+  return { message: messageAndContext, body, codigo: undefined, base: undefined, exception: undefined, ip: null, nombre: null };
 }
 
 function appendEmpresa(entry: ScannedEntry, empresa: EmpresaLog | null, registros = 1) {
@@ -429,11 +484,14 @@ export function parseErrorLogText(text: string, fuente: string, cortes: CortesIn
   const timeZone = proyecto === "ofsercont"
     ? process.env.EXA_OFSERCONT_APACHE_LOG_TZ ||
       (path.basename(fuente) === "exa-ofsercont-error.log" ? "Europe/Madrid" : APP_TIMEZONE)
-    : APP_TIMEZONE;
+    : proyecto === "erp"
+      ? process.env.EXA_ERP_APACHE_LOG_TZ || APP_TIMEZONE
+      : APP_TIMEZONE;
   const apacheZone = new Intl.DateTimeFormat("en-US", { timeZone, timeZoneName: "longOffset" });
   const monologZone = new Intl.DateTimeFormat("en-US", {
     timeZone: (proyecto === "ofsercont" ? process.env.EXA_OFSERCONT_MONOLOG_TZ
-      : proyecto === "relavera" ? process.env.EXA_RELAVERA_MONOLOG_TZ : undefined) || APP_TIMEZONE,
+      : proyecto === "relavera" ? process.env.EXA_RELAVERA_MONOLOG_TZ
+      : proyecto === "erp" ? process.env.EXA_ERP_MONOLOG_TZ : undefined) || APP_TIMEZONE,
     timeZoneName: "longOffset",
   });
 
@@ -497,16 +555,20 @@ export function parseErrorLogText(text: string, fuente: string, cortes: CortesIn
     const rawCode = monolog?.codigo;
     const codigo = typeof rawCode === "string" && /^\d+$/.test(rawCode) ? Number(rawCode) : rawCode;
     const base = monolog?.base;
-    const empresa = proy && typeof base === "string" && BASE_EMPRESA_RE.test(base) &&
+    const baseEmpresa = typeof base === "string" && BASE_EMPRESA_RE.test(base) ? base : basePorDefecto(proy);
+    const empresa = proy && baseEmpresa && BASE_EMPRESA_RE.test(baseEmpresa) &&
       typeof codigo === "number" && Number.isSafeInteger(codigo) && codigo > 0
-      ? { proyecto: proy, base, codigo }
+      ? { proyecto: proy, base: baseEmpresa, codigo }
       : null;
+    const ip = monolog ? monolog.ip : extraerIpClienteApache(body);
+    const ocurrencia: OcurrenciaIp = { cuando: cuando.getTime(), ip, empresa, nombre: monolog?.nombre ?? null, proyecto: proy };
     const prev = map.get(fp);
     if (prev) {
       prev.mensaje = mensaje.length > prev.mensaje.length ? mensaje.slice(0, 8000) : prev.mensaje;
       if (cuando > prev.cuando) prev.cuando = cuando;
       prev.ocurrencias++;
       appendEmpresa(prev, empresa);
+      prev.ocurrenciasIp.push(ocurrencia);
       continue;
     }
     const entry: ScannedEntry = {
@@ -522,6 +584,7 @@ export function parseErrorLogText(text: string, fuente: string, cortes: CortesIn
       ocurrencias: 1,
       empresas: new Map(),
       registrosSinEmpresa: 0,
+      ocurrenciasIp: [ocurrencia],
     };
     appendEmpresa(entry, empresa);
     map.set(fp, entry);
@@ -533,6 +596,16 @@ export type ScannedEntry = ParsedLogEntry & {
   ocurrencias: number;
   empresas: Map<string, ConteoEmpresaLog>;
   registrosSinEmpresa: number;
+  ocurrenciasIp: OcurrenciaIp[];
+  ips?: UsoIp[];
+};
+
+type OcurrenciaIp = {
+  cuando: number;
+  ip: string | null;
+  empresa: EmpresaLog | null;
+  nombre: string | null;
+  proyecto: IncProyecto | null;
 };
 
 export function scanErrorLogs(cortes: CortesIncidencias = {}): {
@@ -576,6 +649,7 @@ export function scanErrorLogs(cortes: CortesIncidencias = {}): {
       } else {
         prev.ocurrencias += occ;
         prev.registrosSinEmpresa += e.registrosSinEmpresa;
+        prev.ocurrenciasIp.push(...e.ocurrenciasIp);
         for (const empresa of e.empresas.values()) appendEmpresa(prev, empresa, empresa.registros);
         if (e.cuando > prev.cuando) {
           prev.cuando = e.cuando;
@@ -591,13 +665,106 @@ export function scanErrorLogs(cortes: CortesIncidencias = {}): {
     }
   }
 
-  return { entries: [...byFp.values()], files, scanned };
+  const entries = [...byFp.values()];
+  indiceIpEmpresa = construirIndiceIpEmpresa(leerAccesosAvisoSesion());
+  // Monolog que ya trae Ip + Emp_Cod tambien alimenta el historial (sirve para errores sin sesion).
+  for (const e of entries) {
+    for (const o of e.ocurrenciasIp) {
+      if (o.ip && o.empresa) {
+        agregarAvistamiento(indiceIpEmpresa, o.ip, {
+          t: o.cuando, codigo: o.empresa.codigo, base: o.empresa.base, nombre: o.nombre, fuente: "monolog",
+        });
+      }
+    }
+  }
+  atribuirPorIp(entries);
+  return { entries, files, scanned };
 }
 
-async function nombresEmpresas(entradas: Iterable<ScannedEntry | undefined>): Promise<Map<string, string>> {
+function leerAccesosAvisoSesion(): ReturnType<typeof parsearAccesosAvisoSesion> {
+  const rutas = (process.env.EXA_ERP_ACCESS_LOG || "")
+    .split(/[;|]/)
+    .map((x) => x.trim())
+    .filter(Boolean);
+  const out: ReturnType<typeof parsearAccesosAvisoSesion> = [];
+  const maxBytes = Math.max(MAX_BYTES, Number(process.env.EXA_ERP_ACCESS_LOG_BYTES) || 16 * 1024 * 1024);
+  for (const r of rutas) {
+    const full = path.isAbsolute(r) ? r : path.resolve(process.cwd(), r);
+    try {
+      if (fs.existsSync(full) && fs.statSync(full).isFile()) out.push(...parsearAccesosAvisoSesion(readTail(full, maxBytes)));
+    } catch {
+      // Sin acceso al access log: se sigue solo con Monolog.
+    }
+  }
+  return out;
+}
+
+/**
+ * Para cada ocurrencia:
+ *  - con empresa de sesion (Monolog): confirmada; se registra la IP si viene.
+ *  - solo con IP (Apache error_log): se cruza con el historial IP <-> empresa.
+ */
+function atribuirPorIp(entries: ScannedEntry[]) {
+  const opts = opcionesCruceIp();
+  for (const e of entries) {
+    const usos = new Map<string, UsoIp>();
+    for (const o of e.ocurrenciasIp) {
+      if (o.empresa) {
+        if (o.ip) {
+          acumularUsoIp(usos, {
+            ip: o.ip, registros: 1, codigo: o.empresa.codigo, base: o.empresa.base, nombre: o.nombre,
+            confianza: "confirmada", candidatas: [{ codigo: o.empresa.codigo, registros: 1 }],
+            motivo: "Empresa tomada de la sesion del ERP en el momento del error",
+          });
+        }
+        continue;
+      }
+      if (!o.ip) continue;
+      const cruce = cruzarIpEmpresa(o.ip, o.cuando, indiceIpEmpresa, opts);
+      const baseDef = basePorDefecto(o.proyecto);
+      if (cruce.codigo != null && !cruce.base && baseDef) cruce.base = baseDef;
+      acumularUsoIp(usos, cruce);
+      if (o.proyecto && cruce.codigo != null && cruce.base && (cruce.confianza === "confirmada" || cruce.confianza === "probable")) {
+        appendEmpresa(e, { proyecto: o.proyecto, base: cruce.base, codigo: cruce.codigo });
+        if (e.registrosSinEmpresa > 0) e.registrosSinEmpresa--;
+      }
+    }
+    e.ips = [...usos.values()].sort((a, b) => b.registros - a.registros || a.ip.localeCompare(b.ip));
+  }
+}
+
+function claveNombre(proy: IncProyecto, u: { base: string | null }, codigo: number | undefined) {
+  return empresaKey({ proyecto: proy, base: u.base ?? basePorDefecto(proy) ?? "", codigo: codigo ?? 0 });
+}
+
+function ipsDeIncidencia(log: ScannedEntry | undefined, proy: IncProyecto | null, nombres: Map<string, string>): IncidenciaIp[] {
+  return (log?.ips ?? []).map((u) => ({
+    ip: u.ip,
+    registros: u.registros,
+    codigo: u.codigo,
+    base: u.base,
+    nombre: u.nombre ?? (proy && u.codigo != null ? nombres.get(claveNombre(proy, u, u.codigo ?? undefined)) ?? null : null),
+    confianza: u.confianza,
+    candidatas: u.candidatas.map((c) => ({
+      ...c,
+      nombre: proy ? nombres.get(claveNombre(proy, u, c.codigo)) ?? null : null,
+    })),
+    motivo: u.motivo,
+  }));
+}
+
+async function nombresEmpresas(entradas: Array<ScannedEntry | undefined>): Promise<Map<string, string>> {
   const grupos = new Map<string, { proyecto: IncProyecto; base: string; codigos: Set<number> }>();
   for (const entrada of entradas) {
-    for (const { proyecto, base, codigo } of entrada?.empresas.values() ?? []) {
+    const refs: EmpresaLog[] = [...(entrada?.empresas.values() ?? [])];
+    for (const u of entrada?.ips ?? []) {
+      const proyecto = entrada?.proyecto ?? null;
+      const base = u.base ?? basePorDefecto(proyecto);
+      if (!proyecto || !base) continue;
+      if (u.codigo != null) refs.push({ proyecto, base, codigo: u.codigo });
+      for (const c of u.candidatas) refs.push({ proyecto, base, codigo: c.codigo });
+    }
+    for (const { proyecto, base, codigo } of refs) {
       const key = `${proyecto}:${base}`;
       const grupo = grupos.get(key) ?? { proyecto, base, codigos: new Set<number>() };
       grupo.codigos.add(codigo);
@@ -608,7 +775,7 @@ async function nombresEmpresas(entradas: Iterable<ScannedEntry | undefined>): Pr
   const local = allowedDatabases().find((id) => id !== "relavera" && !id.startsWith("relavera_"));
   const relavera = Boolean(process.env.RELAVERA_DB_HOST?.trim());
   await Promise.all([...grupos.values()].map(async ({ proyecto, base, codigos }) => {
-    const conexion = proyecto === "ofsercont" ? local : relavera ? "relavera" : null;
+    const conexion = proyecto === "ofsercont" || proyecto === "erp" ? local : relavera ? "relavera" : null;
     if (!conexion || !BASE_EMPRESA_RE.test(base)) return;
     try {
       // Dat_Dis can be an ERP schema that isn't selectable in Gestión.
@@ -697,7 +864,7 @@ type DbRow = {
 
 function rowProyecto(r: Pick<DbRow, "Inc_Proyecto" | "Inc_Fuente" | "Inc_Archivo" | "Inc_Mensaje">): IncProyecto | null {
   const stored = (r.Inc_Proyecto || "").trim().toLowerCase();
-  if (stored === "ofsercont" || stored === "relavera") return stored;
+  if (stored === "ofsercont" || stored === "relavera" || stored === "erp") return stored;
   return resolveIncProyecto(r.Inc_Fuente, r.Inc_Archivo, r.Inc_Mensaje);
 }
 
@@ -754,6 +921,11 @@ async function ensureCortes(dbDis: string) {
     ofsercont BIGINT NULL,
     relavera BIGINT NULL
   ) ENGINE=InnoDB`);
+  try {
+    await getPrisma(dbDis).$executeRawUnsafe("ALTER TABLE aud_incidencias_cortes ADD COLUMN erp BIGINT NULL");
+  } catch {
+    // columna ya existe
+  }
 }
 
 async function leerCortes(prisma: Prisma.TransactionClient, bloquear = false): Promise<CortesIncidencias> {
@@ -762,12 +934,21 @@ async function leerCortes(prisma: Prisma.TransactionClient, bloquear = false): P
       "INSERT INTO aud_incidencias_cortes (Cor_Id) VALUES (1) ON DUPLICATE KEY UPDATE Cor_Id=1"
     );
   }
-  const [cortes] = await prisma.$queryRawUnsafe<Array<Record<IncProyecto, bigint | null>>>(
-    "SELECT ofsercont, relavera FROM aud_incidencias_cortes WHERE Cor_Id=1" + (bloquear ? " FOR UPDATE" : "")
-  );
+  let cortes: Record<IncProyecto, bigint | null> | undefined;
+  try {
+    [cortes] = await prisma.$queryRawUnsafe<Array<Record<IncProyecto, bigint | null>>>(
+      "SELECT ofsercont, relavera, erp FROM aud_incidencias_cortes WHERE Cor_Id=1" + (bloquear ? " FOR UPDATE" : "")
+    );
+  } catch {
+    // Columna erp aun no creada (lectura fuera de ensureCortes).
+    [cortes] = await prisma.$queryRawUnsafe<Array<Record<IncProyecto, bigint | null>>>(
+      "SELECT ofsercont, relavera FROM aud_incidencias_cortes WHERE Cor_Id=1" + (bloquear ? " FOR UPDATE" : "")
+    );
+  }
   return {
     ofsercont: cortes?.ofsercont == null ? null : new Date(Number(cortes.ofsercont)),
     relavera: cortes?.relavera == null ? null : new Date(Number(cortes.relavera)),
+    erp: cortes?.erp == null ? null : new Date(Number(cortes.erp)),
   };
 }
 
@@ -780,6 +961,8 @@ export async function reiniciarIncidencias(dbDis: string, proyecto: IncProyecto)
     const corte = new Date();
     if (proyecto === "ofsercont") {
       await tx.$executeRawUnsafe("UPDATE aud_incidencias_cortes SET ofsercont=? WHERE Cor_Id=1", corte.getTime());
+    } else if (proyecto === "erp") {
+      await tx.$executeRawUnsafe("UPDATE aud_incidencias_cortes SET erp=? WHERE Cor_Id=1", corte.getTime());
     } else {
       await tx.$executeRawUnsafe("UPDATE aud_incidencias_cortes SET relavera=? WHERE Cor_Id=1", corte.getTime());
     }
@@ -787,8 +970,9 @@ export async function reiniciarIncidencias(dbDis: string, proyecto: IncProyecto)
       `UPDATE aud_incidencias SET Inc_Est = 'I'
        WHERE Inc_Est = 'A' AND Inc_Estado = 'Nueva' AND COALESCE(Tar_Cod, 0) = 0
          AND CASE
-           WHEN TRIM(LOWER(Inc_Proyecto)) IN ('ofsercont', 'relavera') THEN TRIM(LOWER(Inc_Proyecto))
+           WHEN TRIM(LOWER(Inc_Proyecto)) IN ('ofsercont', 'relavera', 'erp') THEN TRIM(LOWER(Inc_Proyecto))
            WHEN LOWER(CONCAT_WS(' ', Inc_Fuente, Inc_Archivo, Inc_Mensaje)) REGEXP 'relavera|erpexa[.]com' THEN 'relavera'
+           WHEN LOWER(CONCAT_WS(' ', Inc_Fuente, Inc_Archivo, Inc_Mensaje)) REGEXP 'erp[.]exacontable[.]com|exa-erp-' THEN 'erp'
            WHEN LOWER(CONCAT_WS(' ', Inc_Fuente, Inc_Archivo, Inc_Mensaje)) LIKE '%ofsercont%' THEN 'ofsercont'
          END = ?`,
       proyecto
@@ -873,8 +1057,13 @@ export async function listIncidencias(
     params.push(opts.fechaHasta!);
   }
   if (opts.proyecto && opts.proyecto !== "todos") {
-    const proy = opts.proyecto === "ofsercont" || opts.proyecto === "relavera" ? opts.proyecto : "";
-    if (proy) {
+    const proy = INC_PROYECTOS.find((proyecto) => proyecto === opts.proyecto);
+    if (proy === "erp") {
+      where.push(
+        `(Inc_Proyecto = ? OR (IFNULL(Inc_Proyecto,'') = '' AND LOWER(CONCAT_WS(' ', Inc_Fuente, Inc_Archivo, Inc_Mensaje)) REGEXP 'erp[.]exacontable[.]com|exa-erp-'))`
+      );
+      params.push(proy);
+    } else if (proy) {
       where.push(
         `(Inc_Proyecto = ? OR (IFNULL(Inc_Proyecto,'') = '' AND (IFNULL(Inc_Fuente,'') LIKE ? OR IFNULL(Inc_Mensaje,'') LIKE ? OR IFNULL(Inc_Archivo,'') LIKE ?)))`
       );
@@ -904,7 +1093,7 @@ export async function listIncidencias(
   );
 
   const logEntries = new Map(scan.entries.map((e) => [e.fingerprint, e]));
-  const nombres = await nombresEmpresas(rows.map((r) => logEntries.get(r.Inc_Fingerprint)));
+  const nombres = await nombresEmpresas(rows.map((r) => logEntries.get(r.Inc_Fingerprint) as ScannedEntry | undefined));
   const incidencias: IncidenciaView[] = rows.map((r) => {
     const proy = rowProyecto(r);
     const log = logEntries.get(r.Inc_Fingerprint);
@@ -932,6 +1121,7 @@ export async function listIncidencias(
       Inc_Cursor_Url: r.Inc_Cursor_Url || null,
       empresasAfectadas,
       registrosSinEmpresa: log?.registrosSinEmpresa ?? 0,
+      ips: ipsDeIncidencia(log as ScannedEntry | undefined, proy, nombres),
       enLog: Boolean(log),
     };
   });
@@ -986,7 +1176,7 @@ export async function analizarIncidencia(dbDis: string, incCod: number) {
   const row = rows[0];
   if (!row) throw new Error("Incidencia no encontrada");
   const proyecto = rowProyecto(row);
-  const rootRaw = proyecto === "ofsercont" ? process.env.EXA_OFSERCONT_ROOT : proyecto === "relavera" ? process.env.EXA_RELAVERA_ROOT : "";
+  const rootRaw = proyecto === "ofsercont" ? process.env.EXA_OFSERCONT_ROOT : proyecto === "relavera" ? process.env.EXA_RELAVERA_ROOT : proyecto === "erp" ? process.env.EXA_ERP_ROOT : "";
   let codigo: string | null = null;
   if (rootRaw && row.Inc_Archivo) {
     const root = path.resolve(rootRaw);
@@ -1036,10 +1226,14 @@ export async function proponerCorreccionCursor(dbDis: string, incCod: number) {
   if (!proyecto) throw new Error("Asigna un proyecto a la incidencia antes de usar Cursor");
   const repo = proyecto === "ofsercont"
     ? process.env.EXA_OFSERCONT_REPO || "https://gitlab.com/exacontable/exa-ofsercont"
-    : process.env.EXA_RELAVERA_REPO || "https://gitlab.com/exacontable/exa-relavera.git";
+    : proyecto === "erp"
+      ? process.env.EXA_ERP_REPO || "https://gitlab.com/eniebla/exa"
+      : process.env.EXA_RELAVERA_REPO || "https://gitlab.com/exacontable/exa-relavera.git";
   const startingRef = proyecto === "ofsercont"
     ? process.env.EXA_OFSERCONT_CURSOR_REF || "copia_server"
-    : process.env.EXA_RELAVERA_CURSOR_REF || "desarrollo";
+    : proyecto === "erp"
+      ? process.env.EXA_ERP_CURSOR_REF || "version_newphp8"
+      : process.env.EXA_RELAVERA_CURSOR_REF || "desarrollo";
   const reserved = await prisma.$executeRawUnsafe(
     `UPDATE aud_incidencias SET Inc_Cursor_Url = 'pending'
      WHERE Inc_Cod = ? AND Inc_Est = 'A' AND Inc_Cursor_Url IS NULL`, incCod

@@ -79,7 +79,7 @@ export async function POST(req: NextRequest) {
 
     if (action === "reiniciar") {
       const proyecto = body.proyecto;
-      if (proyecto !== "ofsercont" && proyecto !== "relavera") {
+      if (proyecto !== "ofsercont" && proyecto !== "relavera" && proyecto !== "erp") {
         return NextResponse.json({ success: false, message: "Selecciona un proyecto para reiniciar." }, { status: 400 });
       }
       return NextResponse.json({ success: true, ...(await reiniciarIncidencias(db, proyecto)) });
