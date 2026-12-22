@@ -43,11 +43,15 @@ type Props = {
   endpoint: string;
   extraBody?: Record<string, unknown>;
   requireDescripcion?: boolean;
+  asesoresAlCerrar?: ReadonlyArray<{ Usu_Cod: number | null; Nombre: string }>;
 };
 
-export function AvanceDialog({ tarea, onClose, onSaved, endpoint, extraBody, requireDescripcion = true }: Props) {
+export function AvanceDialog({
+  tarea, onClose, onSaved, endpoint, extraBody, requireDescripcion = true, asesoresAlCerrar,
+}: Props) {
   const { db } = useAuth();
   const esTicket = tarea?.tipo === "ticket";
+  const requiereAsesor = esTicket && asesoresAlCerrar !== undefined;
   const apoyoDb = typeof extraBody?.Ses_Dat_Dis === "string"
     ? extraBody.Ses_Dat_Dis
     : typeof extraBody?.project === "string" ? extraBody.project : db || "";
@@ -55,7 +59,9 @@ export function AvanceDialog({ tarea, onClose, onSaved, endpoint, extraBody, req
   const refCod = esTicket ? (tarea?.Tic_Cod ?? tarea?.Tar_Cod ?? null) : (tarea?.Tar_Cod ?? null);
   const tarCod = refCod;
   const [base, setBase] = useState(tarea?.Ava_Porcentaje || 0);
-  const [pct, setPct] = useState(base);
+  const [porcentaje, setPct] = useState(base);
+  const pct = requiereAsesor ? 100 : porcentaje;
+  const [asesorAlCerrar, setAsesorAlCerrar] = useState("");
   const [realizado, setRealizado] = useState("");
   const [siguiente, setSiguiente] = useState("");
   const [bloqueos, setBloqueos] = useState("");
@@ -80,6 +86,7 @@ export function AvanceDialog({ tarea, onClose, onSaved, endpoint, extraBody, req
     if (!tarea) return;
     setBase(tarea.Ava_Porcentaje || 0);
     setPct(tarea.Ava_Porcentaje || 0);
+    setAsesorAlCerrar("");
     setRealizado("");
     setSiguiente("");
     setBloqueos("");
@@ -95,7 +102,7 @@ export function AvanceDialog({ tarea, onClose, onSaved, endpoint, extraBody, req
     pastedUploads.current = { attachments: new Map(), pending: 0 };
     // Solo reiniciar al abrir otra tarea; recargas de la lista no deben borrar lo escrito
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tarCod]);
+  }, [tarCod, tarea?.Db_Origen]);
 
   useEffect(() => {
     if (!tarea || esTicket) return;
@@ -176,6 +183,10 @@ export function AvanceDialog({ tarea, onClose, onSaved, endpoint, extraBody, req
 
   const guardar = async () => {
     if (!tarea) return;
+    if (requiereAsesor && !asesorAlCerrar) {
+      setError("Selecciona el asesor a quien se asignará el ticket.");
+      return;
+    }
     if (pendingUploads > 0) {
       setError("Espera a que terminen de adjuntarse los archivos pegados.");
       return;
@@ -227,6 +238,7 @@ export function AvanceDialog({ tarea, onClose, onSaved, endpoint, extraBody, req
           Db_Origen: esTicket ? tarea.Db_Origen : undefined,
           Tar_Cod: esTicket ? undefined : tarea.Tar_Cod,
           porcentaje: pct,
+          usuCodAsignar: requiereAsesor ? Number(asesorAlCerrar) : undefined,
           realizado,
           siguiente,
           bloqueos,
@@ -326,32 +338,54 @@ export function AvanceDialog({ tarea, onClose, onSaved, endpoint, extraBody, req
                   </span>
                 </div>
               </div>
-              <Slider min={0} max={100} step={1} value={[pct]} onValueChange={(v) => setPct(v[0] ?? 0)} />
-              <div className="mt-3 flex flex-wrap gap-1.5">
-                {[5, 10, 25].map((n) => (
-                  <Button
-                    key={n}
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    onClick={() => setPct((p) => Math.min(100, p + n))}
+              {requiereAsesor ? (
+                <div className="mt-3 space-y-1.5">
+                  <Label htmlFor="avance-asesor">Asignar ticket a</Label>
+                  <Select
+                    id="avance-asesor"
+                    value={asesorAlCerrar}
+                    onChange={(e) => setAsesorAlCerrar(e.target.value)}
+                    disabled={saving}
                   >
-                    +{n}%
-                  </Button>
-                ))}
-                <Button type="button" size="sm" variant="outline" onClick={() => setPct(100)}>
-                  Completar (100%)
-                </Button>
-                {delta !== 0 && (
-                  <Button type="button" size="sm" variant="ghost" onClick={() => setPct(base)}>
-                    Restablecer
-                  </Button>
-                )}
-              </div>
-              {delta < 0 && (
-                <p className="mt-2 text-[11px] text-amber-700">
-                  Estas bajando el porcentaje. Explica el motivo en el detalle.
-                </p>
+                    <option value="">Selecciona un asesor</option>
+                    {asesoresAlCerrar.filter((a) => a.Usu_Cod).map((a) => (
+                      <option key={a.Usu_Cod} value={a.Usu_Cod ?? undefined}>{a.Nombre}</option>
+                    ))}
+                  </Select>
+                  <p className="text-xs text-muted-foreground">
+                    El ticket se asignará al asesor elegido y quedará cerrado al guardar.
+                  </p>
+                </div>
+              ) : (
+                <>
+                  <Slider min={0} max={100} step={1} value={[pct]} onValueChange={(v) => setPct(v[0] ?? 0)} />
+                  <div className="mt-3 flex flex-wrap gap-1.5">
+                    {[5, 10, 25].map((n) => (
+                      <Button
+                        key={n}
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() => setPct((p) => Math.min(100, p + n))}
+                      >
+                        +{n}%
+                      </Button>
+                    ))}
+                    <Button type="button" size="sm" variant="outline" onClick={() => setPct(100)}>
+                      Completar (100%)
+                    </Button>
+                    {delta !== 0 && (
+                      <Button type="button" size="sm" variant="ghost" onClick={() => setPct(base)}>
+                        Restablecer
+                      </Button>
+                    )}
+                  </div>
+                  {delta < 0 && (
+                    <p className="mt-2 text-[11px] text-amber-700">
+                      Estas bajando el porcentaje. Explica el motivo en el detalle.
+                    </p>
+                  )}
+                </>
               )}
             </div>
             <div className="border-t border-border/80 bg-background">
@@ -599,7 +633,12 @@ export function AvanceDialog({ tarea, onClose, onSaved, endpoint, extraBody, req
               <Button type="button" variant="ghost" onClick={onClose} disabled={saving}>
                 Cancelar
               </Button>
-              <Button type="button" variant="success" onClick={() => void guardar()} disabled={saving || pendingUploads > 0}>
+              <Button
+                type="button"
+                variant="success"
+                onClick={() => void guardar()}
+                disabled={saving || pendingUploads > 0 || (requiereAsesor && !asesorAlCerrar)}
+              >
                 {saving ? (
                   <>
                     <Loader2 className="animate-spin" />

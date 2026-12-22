@@ -1,8 +1,16 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { asignacionSoloPropia } from "./ticket-assign";
+import { asignacionSoloPropia, puedeAutoasignarAlCerrar } from "./ticket-assign";
 
 const alcance = { aseCodes: [101, 102], perCodes: [55] };
+
+it("solo el encargado con permisos de avance y asignación puede asignar al cerrar", () => {
+  assert.equal(puedeAutoasignarAlCerrar({ role: "manager" }), true);
+  assert.equal(puedeAutoasignarAlCerrar({ role: "manager", permissions: { "tickets.asignar": false } }), false);
+  assert.equal(puedeAutoasignarAlCerrar({ role: "manager", permissions: { "tickets.avance": false } }), false);
+  assert.equal(puedeAutoasignarAlCerrar({ role: "atencion" }), false);
+  assert.equal(puedeAutoasignarAlCerrar({ role: "developer" }), false);
+});
 
 describe("asignacion propia de tickets", () => {
   it("acepta al propio desarrollador y completa su ficha", () => {

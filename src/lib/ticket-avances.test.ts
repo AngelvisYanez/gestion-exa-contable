@@ -123,6 +123,52 @@ describe("cierre del ticket por avance", () => {
     );
     assert.equal(transactions, 0);
   });
+
+  it("asigna al asesor elegido bajo el bloqueo del cierre y registra al encargado como autor", async () => {
+    const input = {
+      ticCod: 7, porcentaje: 100, descripcion: "Solución", usuCod: 10, perCod: 20,
+      asignarAlCerrar: { usuCod: 31, perCod: 41 },
+    };
+    const escrituras: unknown[][] = [];
+    let titular: number | null = null;
+    let asignadoAdicional = false;
+    const tx = {
+      $queryRawUnsafe: async (sql: string) => {
+        assert.match(sql, /FOR UPDATE/);
+        if (sql.includes("FROM tickets")) return [{ Tic_Est: "0", Emp_Cod: 1, Ase_Cod: titular }];
+        if (sql.includes("FROM aud_ticket_asignados")) return asignadoAdicional ? [{ Tia_Cod: 2 }] : [];
+        throw new Error(`SQL inesperado: ${sql}`);
+      },
+      $executeRawUnsafe: async (sql: string, ...params: unknown[]) => {
+        const operacion = sql.includes("INSERT INTO aud_ticket_asignados") ? "asignar"
+          : sql.includes("INSERT INTO aud_ticket_avances") ? "avanzar"
+          : sql.includes("Tic_Fec_Ter = NOW()") ? "cerrar"
+          : "inesperada";
+        escrituras.push([operacion, ...params]);
+        return 1;
+      },
+    };
+    const prisma = { $transaction: async (fn: (client: typeof tx) => Promise<unknown>) => fn(tx) } as unknown as PrismaClient;
+
+    assert.equal((await registrarAvanceTicketConPrisma(prisma, input)).estado, "Cerrado");
+    assert.deepEqual(escrituras.splice(0), [
+      ["asignar", 7, 31, 41],
+      ["avanzar", 7, 10, 20, "Solución", 100],
+      ["cerrar", 31, 7],
+    ]);
+
+    titular = 25;
+    const conflicto = (err: unknown) => err instanceof TicketAvanceError && err.status === 409;
+    await assert.rejects(registrarAvanceTicketConPrisma(prisma, input), conflicto);
+    titular = null;
+    asignadoAdicional = true;
+    await assert.rejects(registrarAvanceTicketConPrisma(prisma, input), conflicto);
+    await assert.rejects(
+      registrarAvanceTicketConPrisma(prisma, { ...input, porcentaje: 99 }),
+      (err: unknown) => err instanceof TicketAvanceError && err.status === 400
+    );
+    assert.deepEqual(escrituras, []);
+  });
 });
 
 it("copia evidencias al sistema de origen aunque se repita el numero de ticket", async () => {

@@ -9,7 +9,7 @@ import { createTarea, setTareaAsignados } from "@/lib/tareas";
 import { normalizePrioridad } from "@/lib/domain-constants";
 import { fechaFinPorPlazo } from "@/lib/plazo";
 import { linkTicketTarea } from "@/lib/ticket-tarea";
-import { asignacionSoloPropia } from "@/lib/ticket-assign";
+import { asignacionSoloPropia, puedeAutoasignarAlCerrar } from "@/lib/ticket-assign";
 import { ticketScopeForSession } from "@/lib/ticket-scope";
 import { listOfsercontCatalogo } from "@/lib/brief/catalog";
 import { hoyFecha } from "@/lib/timezone";
@@ -21,6 +21,7 @@ import {
   listCapturasTicket,
   listTicketAssignees,
   listTicketEmpresas,
+  listTickets,
   listTicketsAsignados,
   pickTicketByOrigen,
   resumirTickets,
@@ -506,23 +507,49 @@ export async function POST(req: NextRequest) {
     if (action === "avance") {
       const ticCod = Number(body.Tic_Cod || 0);
       const porcentaje = Number(body.porcentaje ?? 0);
-      if (!ticCod) {
+      if (!Number.isSafeInteger(ticCod) || ticCod <= 0) {
         return NextResponse.json({ success: false, message: "Tic_Cod requerido" }, { status: 400 });
       }
-      if (!Number.isFinite(porcentaje) || porcentaje < 0 || porcentaje > 100) {
+      if (!Number.isInteger(porcentaje) || porcentaje < 0 || porcentaje > 100) {
         return NextResponse.json(
-          { success: false, message: "Porcentaje debe estar entre 0 y 100." },
+          { success: false, message: "Porcentaje debe ser un entero entre 0 y 100." },
           { status: 400 }
         );
       }
-      const scope = session ? await ticketScopeForSession(session) : { aseCodes: [] as number[], perCodes: [] as number[] };
-      const mio = await findTicketAsignado({
+      const scope = await ticketScopeForSession(session);
+      const origen = String(body.Db_Origen || body.Ses_Dat_Dis || db);
+      if (!(await resolveTicketDatabaseIds()).includes(origen)) {
+        return NextResponse.json({ success: false, message: "Base de origen inválida." }, { status: 400 });
+      }
+      const requiereAsignacion = body.usuCodAsignar != null;
+      let ticket = requiereAsignacion ? null : await findTicketAsignado({
         ticCod,
         aseCodes: scope.aseCodes,
         perCodes: scope.perCodes,
-        preferDb: body.Db_Origen || db,
+        preferDb: origen,
       });
-      if (!mio) {
+      let asesorAlCerrar: Awaited<ReturnType<typeof listTicketAssignees>>[number] | undefined;
+      if (!ticket && porcentaje === 100 && puedeAutoasignarAlCerrar(session)) {
+        const [candidato] = await listTickets(origen, { ticCod, limit: 1 });
+        if (!candidato) {
+          return NextResponse.json({ success: false, message: "Ticket no encontrado." }, { status: 404 });
+        }
+        if (candidato.Tic_Estado === "Cerrado" || candidato.Asignado_Usu_Cod) {
+          return NextResponse.json({
+            success: false,
+            message: "El ticket ya está asignado o cerrado. Actualiza la bandeja antes de continuar.",
+          }, { status: 409 });
+        }
+        const usuCodAsignar = Number(body.usuCodAsignar);
+        if (Number.isSafeInteger(usuCodAsignar) && usuCodAsignar > 0) {
+          asesorAlCerrar = (await listTicketAssignees()).find((asesor) => asesor.Usu_Cod === usuCodAsignar);
+        }
+        if (!asesorAlCerrar?.Usu_Cod) {
+          return NextResponse.json({ success: false, message: "Selecciona un asesor válido para cerrar el ticket." }, { status: 400 });
+        }
+        ticket = candidato;
+      }
+      if (!ticket) {
         return NextResponse.json(
           { success: false, message: "Ese ticket no esta asignado a ti." },
           { status: 403 }
@@ -535,13 +562,17 @@ export async function POST(req: NextRequest) {
           { status: 400 }
         );
       }
-      const ticketDb = mio.Db_Origen || db;
+      const ticketDb = ticket.Db_Origen || db;
       const res = await registrarAvanceTicket(ticketDb, {
         ticCod,
         porcentaje,
         descripcion,
-        usuCod: session?.usuCod || undefined,
+        usuCod: session.usuCod || undefined,
         perCod: scope.perCodes[0],
+        asignarAlCerrar: asesorAlCerrar?.Usu_Cod ? {
+          usuCod: asesorAlCerrar.Usu_Cod,
+          perCod: asesorAlCerrar.Per_Cod || undefined,
+        } : undefined,
       });
       publishEvent({
         type: "avance_registrado",
@@ -550,12 +581,12 @@ export async function POST(req: NextRequest) {
         db: ticketDb,
         ticCod,
         porcentaje: res.porcentaje,
-        actor: session?.name,
-        estado: res.estado || mio.Tic_Estado,
+        actor: session.name,
+        estado: res.estado || ticket.Tic_Estado,
         kind: "ticket",
-        titulo: mio.Tic_Titulo,
-        prioridad: mio.Tic_Prioridad,
-        asignadoA: mio.Asignado_Nombre || undefined,
+        titulo: ticket.Tic_Titulo,
+        prioridad: ticket.Tic_Prioridad,
+        asignadoA: asesorAlCerrar?.Nombre || ticket.Asignado_Nombre || undefined,
         detalle: resumenAvance(body),
       });
       return NextResponse.json({ success: true, ...res, Tic_Cod: ticCod });

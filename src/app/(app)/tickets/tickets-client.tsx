@@ -47,6 +47,7 @@ import type { Tarea } from "@/components/dashboard/types";
 import { TicketDetalleDialog } from "@/components/tareas/ticket-detalle-dialog";
 import { AvanceDialog } from "@/components/tareas/avance-dialog";
 import { ticketAsTarea, type Ticket } from "@/lib/ticket-view";
+import { puedeAutoasignarAlCerrar } from "@/lib/ticket-assign";
 import { fmtFechaHoraZona } from "@/lib/timezone";
 import { RichTextEditor } from "@/components/ui/rich-text-editor";
 import { plainTextFromHtml } from "@/components/ui/rich-text";
@@ -163,6 +164,7 @@ export default function TicketsPage({ mode = "all" }: { mode?: "all" | "mine" })
   const soloAsignarme = user?.role === "developer";
   const puedeCrear = hasRolePermission(user, "tickets.crear");
   const puedeAvanzar = hasRolePermission(user, "tickets.avance");
+  const puedeCerrarSinAsignar = puedeAutoasignarAlCerrar(user);
   const puedeReabrir = hasRolePermission(user, "tickets.reabrir");
   // Convertir ticket → tarea: depende del permiso del rol.
   const puedeConvertir = hasRolePermission(user, "tickets.convertir");
@@ -360,6 +362,7 @@ export default function TicketsPage({ mode = "all" }: { mode?: "all" | "mine" })
   const detalleTicket = linkedDetalle ?? (detalleCod != null
     ? tickets.find((t) => t.Tic_Cod === detalleCod && (!detalleDb || t.Db_Origen === detalleDb)) ?? null
     : null);
+  const detalleTarea = detalleTicket ? ticketAsTarea(detalleTicket) : null;
   const bandejasVisibles = isMine
     ? [
         { id: "asignados" as Bandeja, label: "Abiertos" },
@@ -723,6 +726,8 @@ export default function TicketsPage({ mode = "all" }: { mode?: "all" | "mine" })
   };
 
   const kanbanItems = useMemo(() => ticketsVisibles.map(ticketAsTarea), [ticketsVisibles]);
+  const puedeAbrirAvance = (t: Tarea) => puedeAvanzar && t.Tar_Estado !== "Finalizada"
+    && (!!t.Asignados?.length || (puedeCerrarSinAsignar && !t.Tar_Cod_Vinculado));
 
   const vacioMsg = isMine
     ? "No tienes tickets asignados o que hayas tomado en este filtro."
@@ -957,6 +962,7 @@ export default function TicketsPage({ mode = "all" }: { mode?: "all" | "mine" })
                 tareas={kanbanItems}
                 loading={loading}
                 onAvance={puedeAvanzar ? (t) => setAvanceTarea(t) : undefined}
+                canRegisterAvance={puedeAbrirAvance}
                 onMoveEstado={moverKanban}
                 canMoveEstado={(t) => puedeAvanzar && t.Tar_Estado !== "Finalizada"}
                 onOpen={(t) => {
@@ -1048,7 +1054,7 @@ export default function TicketsPage({ mode = "all" }: { mode?: "all" | "mine" })
                           En proceso
                         </Button>
                       )}
-                      {puedeAvanzar && t.Tic_Estado !== "Cerrado" && t.Asignado_Usu_Cod && (
+                      {puedeAbrirAvance(ticketAsTarea(t)) && (
                         <Button
                           type="button"
                           size="sm"
@@ -1245,7 +1251,7 @@ export default function TicketsPage({ mode = "all" }: { mode?: "all" | "mine" })
                                 En proceso
                               </Button>
                             )}
-                            {puedeAvanzar && t.Tic_Estado !== "Cerrado" && t.Asignado_Usu_Cod && (
+                            {puedeAbrirAvance(ticketAsTarea(t)) && (
                               <Button
                                 type="button"
                                 size="sm"
@@ -1320,7 +1326,7 @@ export default function TicketsPage({ mode = "all" }: { mode?: "all" | "mine" })
         )}
 
         <TicketDetalleDialog
-          ticket={detalleTicket ? ticketAsTarea(detalleTicket) : null}
+          ticket={detalleTarea}
           mios={isMine}
           onClose={() => { setDetalleCod(null); setDetalleDb(null); setLinkedTicket(null); clearDetailLink("db"); }}
           onReabrir={puedeReabrir && detalleTicket ? async () => {
@@ -1333,17 +1339,30 @@ export default function TicketsPage({ mode = "all" }: { mode?: "all" | "mine" })
             }
             return reabierto;
           } : undefined}
-          onRegistrarAvance={puedeAvanzar ? (t) => setAvanceTarea(t) : undefined}
+          onRegistrarAvance={detalleTarea && puedeAbrirAvance(detalleTarea) ? setAvanceTarea : undefined}
           onConvertirTarea={puedeConvertir && detalleTicket ? () => abrirConvertir(detalleTicket) : undefined}
         />
         <AvanceDialog
           tarea={avanceTarea}
           endpoint="/api/tickets"
           extraBody={{ Ses_Dat_Dis: avanceTarea?.Db_Origen || db }}
+          asesoresAlCerrar={avanceTarea && puedeCerrarSinAsignar && !avanceTarea.Asignados?.length ? asignables : undefined}
           onClose={() => setAvanceTarea(null)}
           onSaved={async () => {
             setAvanceTarea(null);
             await load();
+            if (avanceTarea?.Tic_Cod === detalleCod && detalleDb && avanceTarea.Db_Origen === detalleDb) {
+              try {
+                const res = await fetch(
+                  `/api/tickets?item=${detalleCod}&db=${encodeURIComponent(detalleDb)}${isMine ? "&mios=1" : ""}`
+                );
+                const body = await res.json();
+                if (!res.ok || !body.success) throw new Error(body.message || "No se pudo actualizar el detalle.");
+                setLinkedTicket(body.ticket);
+              } catch (err) {
+                setLinkError(err instanceof Error ? err.message : "No se pudo actualizar el detalle.");
+              }
+            }
           }}
         />
 

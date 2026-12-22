@@ -8,6 +8,12 @@ import {
 import { toPublicCaptureUrl } from "./captures";
 import { getPrisma, sanitizeDbDis } from "./db";
 import { copiarEvidenciaTicketExa, rutaEvidenciaTicket } from "./ticket-adjuntos";
+import {
+  ensureTicketAsignados,
+  insertarAsignadoTicket,
+  ticketAsignadosEnabled,
+  type DestinoAsignacion,
+} from "./ticket-assign";
 import { tareaVinculadaDeTicket } from "./ticket-tarea";
 
 const ready = new Set<string>();
@@ -173,6 +179,7 @@ type RegistrarAvanceTicketOptions = {
   perCod?: number;
   porcentaje: number;
   descripcion: string;
+  asignarAlCerrar?: DestinoAsignacion;
 };
 
 export async function registrarAvanceTicketConPrisma(
@@ -185,16 +192,31 @@ export async function registrarAvanceTicketConPrisma(
   }
   const pct = opts.porcentaje;
   const estado = estadoTrasAvance(pct);
+  const destino = opts.asignarAlCerrar;
+  if (destino && (pct !== 100 || !Number.isSafeInteger(destino.usuCod) || destino.usuCod <= 0)) {
+    throw new TicketAvanceError("La asignación automática requiere un usuario válido y un avance al 100%.", 400);
+  }
   return prisma.$transaction(async (tx) => {
     // Bloquea el ticket antes de insertar el avance: dos solicitudes simultáneas
     // no pueden registrar dos cierres ni reemplazar la fecha de resolución.
-    const rows = await tx.$queryRawUnsafe<Array<{ Tic_Est: string | null; Emp_Cod: number }>>(
-      `SELECT Tic_Est, Emp_Cod FROM tickets WHERE Tic_Cod = ? FOR UPDATE`,
+    const rows = await tx.$queryRawUnsafe<Array<{ Tic_Est: string | null; Emp_Cod: number; Ase_Cod: number | null }>>(
+      `SELECT Tic_Est, Emp_Cod, Ase_Cod FROM tickets WHERE Tic_Cod = ? FOR UPDATE`,
       opts.ticCod
     );
     if (!rows.length) throw new TicketAvanceError("Ticket no encontrado.", 404);
     if (String(rows[0].Tic_Est) === "3") {
       throw new TicketAvanceError("El ticket ya está resuelto; no se puede registrar otro avance.", 409);
+    }
+    if (destino) {
+      const asignados = await tx.$queryRawUnsafe<Array<{ Tia_Cod: number }>>(
+        `SELECT Tia_Cod FROM aud_ticket_asignados
+         WHERE Tic_Cod = ? AND Tia_Est = 'A' LIMIT 1 FOR UPDATE`,
+        opts.ticCod
+      );
+      if (Number(rows[0].Ase_Cod) > 0 || asignados.length) {
+        throw new TicketAvanceError("El ticket ya está asignado. Actualiza la bandeja antes de continuar.", 409);
+      }
+      await insertarAsignadoTicket(tx, opts.ticCod, destino.usuCod, destino.perCod || null);
     }
 
     const evidencia = db && await copiarEvidenciaTicketExa(
@@ -218,7 +240,9 @@ export async function registrarAvanceTicketConPrisma(
     );
     if (estado === "Cerrado") {
       const updated = await tx.$executeRawUnsafe(
-        `UPDATE tickets SET Tic_Est = '3', Tic_Fec_Ter = NOW() WHERE Tic_Cod = ? AND IFNULL(Tic_Est, '0') <> '3'`,
+        `UPDATE tickets SET Tic_Est = '3', Tic_Fec_Ter = NOW(), Ase_Cod = COALESCE(?, Ase_Cod)
+         WHERE Tic_Cod = ? AND IFNULL(Tic_Est, '0') <> '3'`,
+        destino?.usuCod ?? null,
         opts.ticCod
       );
       if (updated !== 1) {
@@ -246,6 +270,12 @@ export async function registrarAvanceTicket(dbDis: string, opts: RegistrarAvance
         `Este ticket está convertido en la tarea #${tarCod}. Regístralo al 100% en la tarea para resolverlo.`,
         409
       );
+    }
+  }
+  if (opts.asignarAlCerrar) {
+    await ensureTicketAsignados(prisma);
+    if (!ticketAsignadosEnabled(prisma)) {
+      throw new TicketAvanceError("No se pudo comprobar la asignación del ticket. Intenta de nuevo más tarde.", 409);
     }
   }
   return registrarAvanceTicketConPrisma(prisma, opts, db);

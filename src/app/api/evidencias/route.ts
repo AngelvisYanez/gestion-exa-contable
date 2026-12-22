@@ -6,9 +6,11 @@ import { resolvePerCod } from "@/lib/auth/resolvePer";
 import { matchTeamMember } from "@/lib/auth/users";
 import { saveEvidencia, toPublicCaptureUrl } from "@/lib/captures";
 import { isImagePath } from "@/lib/avance-format";
+import { resolveTicketDatabaseIds } from "@/lib/db";
 import { tasksDbDis } from "@/lib/empresa";
 import { getTareaAccess } from "@/lib/tareas";
-import { findTicketAsignado } from "@/lib/tickets";
+import { findTicketAsignado, listTickets } from "@/lib/tickets";
+import { puedeAutoasignarAlCerrar } from "@/lib/ticket-assign";
 import { ticketScopeForSession } from "@/lib/ticket-scope";
 
 export const runtime = "nodejs";
@@ -49,13 +51,19 @@ export async function POST(req: NextRequest) {
     if (ticCod > 0) {
       if (!esMesa) {
         const scope = await ticketScopeForSession(session);
+        const origen = String(form.get("Db_Origen") || "");
         const mio = await findTicketAsignado({
           ticCod,
           aseCodes: scope.aseCodes,
           perCodes: scope.perCodes,
-          preferDb: String(form.get("Db_Origen") || ""),
+          preferDb: origen,
         });
-        if (!mio) {
+        let puedeAdjuntarAlCerrar = false;
+        if (!mio && puedeAutoasignarAlCerrar(session) && (await resolveTicketDatabaseIds()).includes(origen)) {
+          const [ticket] = await listTickets(origen, { ticCod, limit: 1 });
+          puedeAdjuntarAlCerrar = !!ticket && ticket.Tic_Estado !== "Cerrado" && !ticket.Asignado_Usu_Cod;
+        }
+        if (!mio && !puedeAdjuntarAlCerrar) {
           return NextResponse.json(
             { success: false, message: "No puedes adjuntar evidencias a ese ticket." },
             { status: 403 }

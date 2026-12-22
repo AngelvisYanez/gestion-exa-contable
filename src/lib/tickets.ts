@@ -18,6 +18,7 @@ import { isImagePath } from "./avance-format";
 import { type Ticket } from "./ticket-view";
 import { copiarEvidenciaTicketExa, mapTicketAdjuntos, rutaEvidenciaTicket } from "./ticket-adjuntos";
 import { TicketAvanceError, attachAvancePorcentaje } from "./ticket-avances";
+import { ensureTicketAsignados, insertarAsignadoTicket, ticketAsignadosEnabled } from "./ticket-assign";
 import { attachTareaVinculada, ticketTareaKey } from "./ticket-tarea";
 import { ensureMonitoreoSchema } from "./monitoreo-global";
 
@@ -140,43 +141,6 @@ export type TicketEmpresa = {
   Emp_Cod: number;
   Emp_Nom: string;
 };
-
-const asignadosReady = new Set<string>();
-const asignadosMissing = new Set<string>();
-
-/** Tabla del panel: varios desarrolladores por ticket. MySQL 5.5 no admite DEFAULT CURRENT_TIMESTAMP. */
-export async function ensureTicketAsignados(prisma: PrismaClient) {
-  const key = (prisma as PrismaClient & { _exaDbKey?: string })._exaDbKey || "default";
-  if (asignadosReady.has(key) || asignadosMissing.has(key)) return;
-  try {
-  await prisma.$executeRawUnsafe(`
-    CREATE TABLE IF NOT EXISTS aud_ticket_asignados (
-      Tia_Cod INT NOT NULL AUTO_INCREMENT,
-      Tic_Cod BIGINT NOT NULL,
-      Usu_Cod INT NOT NULL,
-      Per_Cod INT NULL,
-      Tia_Est CHAR(1) NOT NULL DEFAULT 'A',
-      Tia_Fecha DATETIME NULL,
-      PRIMARY KEY (Tia_Cod),
-      KEY idx_tia_tic (Tic_Cod, Tia_Est),
-      KEY idx_tia_usu (Usu_Cod, Tia_Est)
-    )
-  `);
-    asignadosReady.add(key);
-  } catch {
-    try {
-      await prisma.$queryRawUnsafe(`SELECT 1 FROM aud_ticket_asignados LIMIT 1`);
-      asignadosReady.add(key);
-    } catch {
-      asignadosMissing.add(key);
-    }
-  }
-}
-
-function ticketAsignadosEnabled(prisma: PrismaClient): boolean {
-  const key = (prisma as PrismaClient & { _exaDbKey?: string })._exaDbKey || "default";
-  return !asignadosMissing.has(key);
-}
 
 function ymd(v: string | null | undefined) {
   const s = String(v || "").slice(0, 10);
@@ -689,7 +653,7 @@ export async function findTicketAsignado(
     preferDb?: string | null;
   }
 ): Promise<Ticket | null> {
-  if (!opts.ticCod || opts.ticCod <= 0) return null;
+  if (!opts.ticCod || opts.ticCod <= 0 || (!opts.aseCodes?.length && !opts.perCodes?.length)) return null;
   const rows = await listTicketsAsignados({
     aseCodes: opts.aseCodes,
     perCodes: opts.perCodes,
@@ -952,13 +916,7 @@ export async function assignTicket(
         opts.ticCod
       );
       for (const a of unique) {
-        await tx.$executeRawUnsafe(
-          `INSERT INTO aud_ticket_asignados (Tic_Cod, Usu_Cod, Per_Cod, Tia_Est, Tia_Fecha)
-           VALUES (?, ?, ?, 'A', NOW())`,
-          opts.ticCod,
-          a.usuCod,
-          a.perCod
-        );
+        await insertarAsignadoTicket(tx, opts.ticCod, a.usuCod, a.perCod);
       }
     }
   });
