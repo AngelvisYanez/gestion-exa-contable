@@ -387,3 +387,50 @@ model aud_tickets {
   @@index([Usu_Creador])
   @@index([Tic_Fecha_Llegada])
 }
+
+/// Reglas del agente de tickets (ver prisma/sql/add_ticket_agente.sql)
+model aud_ticket_agente_reglas {
+  Reg_Cod               Int       @id @default(autoincrement())
+  Reg_Nombre            String    @db.VarChar(120)
+  Reg_Activa            String    @default("A") @db.Char(1)
+  Reg_Origen            String    @default("todos") @db.VarChar(40)
+  Reg_Modo              String    @default("manual") @db.VarChar(20)
+  Reg_Acciones          String    @default("plantear_solucion") @db.VarChar(120)
+  Reg_Destino           String    @default("equipo") @db.VarChar(20)
+  Reg_Grupo_ChatId      String?   @db.VarChar(120)
+  Reg_Notificar_Cliente String    @default("I") @db.Char(1)
+  Reg_Repo_Ref          String?   @db.VarChar(80)
+  Reg_Prioridad         Int       @default(100)
+  Reg_Es_Global         String    @default("I") @db.Char(1)
+  Reg_Creado            DateTime? @db.DateTime
+  Reg_Actualizado       DateTime? @db.DateTime
+
+  @@index([Reg_Activa, Reg_Origen])
+  @@index([Reg_Es_Global, Reg_Activa])
+}
+
+/// Historial de ejecuciones del agente por ticket
+model aud_ticket_agente_ejecuciones {
+  Eje_Cod         Int       @id @default(autoincrement())
+  Reg_Cod         Int?
+  Tic_Cod         Int
+  Tic_Db          String    @db.VarChar(40)
+  Eje_Origen      String    @db.VarChar(40)
+  Eje_Accion      String    @db.VarChar(40)
+  Eje_Modo        String    @db.VarChar(20)
+  Eje_Estado      String    @default("pendiente") @db.VarChar(20)
+  Eje_Repo        String?   @db.VarChar(255)
+  Eje_Ref         String?   @db.VarChar(80)
+  Eje_Propuesta   String?   @db.MediumText
+  Eje_Cursor_Url  String?   @db.VarChar(500)
+  Eje_Wa_Estado   String?   @db.VarChar(20)
+  Eje_Wa_Detalle  String?   @db.Text
+  Eje_Error       String?   @db.Text
+  Eje_Usu_Cod     Int?
+  Eje_Creado      DateTime? @db.DateTime
+  Eje_Actualizado DateTime? @db.DateTime
+
+  @@index([Tic_Db, Tic_Cod])
+  @@index([Tic_Db, Tic_Cod, Eje_Accion, Eje_Modo, Eje_Estado])
+  @@index([Reg_Cod])
+}

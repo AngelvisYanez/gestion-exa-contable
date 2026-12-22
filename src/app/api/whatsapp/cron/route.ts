@@ -10,6 +10,7 @@ import {
 import { sendGestionWhatsappMessage } from "@/lib/whatsapp/gestion-whatsapp";
 import { enviarRendimientoDiario } from "@/lib/whatsapp/envio-rendimiento-diario";
 import { horarioRendimiento } from "@/lib/whatsapp/reporte-rendimiento-diario";
+import { procesarTicketsAgenteAutomatico } from "@/lib/ticket-agente/cron";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -28,12 +29,26 @@ async function runScheduledReports(req: NextRequest) {
   const cfg = await getGestionWhatsappConfig();
   const resultados: Array<{ tipo: string; ok: boolean; detalle: string }> = [];
 
+  let agenteTickets: Awaited<ReturnType<typeof procesarTicketsAgenteAutomatico>> | undefined;
+  try {
+    agenteTickets = await procesarTicketsAgenteAutomatico();
+  } catch (err) {
+    agenteTickets = {
+      revisados: 0,
+      ejecutados: 0,
+      omitidos: 0,
+      errores: 1,
+      detalle: [err instanceof Error ? err.message : "Error en el agente de tickets"],
+    };
+  }
+
   if (!cfg.habilitado || (!cfg.grupoGestion && !cfg.reporteRendimientoActivo)) {
     return NextResponse.json({
       success: true,
       skipped: true,
       message: "WhatsApp desactivado o sin grupo",
       horaActual,
+      agenteTickets,
     });
   }
 
@@ -107,6 +122,7 @@ async function runScheduledReports(req: NextRequest) {
     horaActual,
     resultados,
     rendimiento,
+    agenteTickets,
   }, { status: estadoRendimiento });
 }
 

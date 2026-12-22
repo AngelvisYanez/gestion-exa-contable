@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { AlertTriangle, Bell, Building2, MessageCircle, Monitor, Settings, Users } from "lucide-react";
+import { AlertTriangle, Bell, Bot, Building2, MessageCircle, Monitor, Settings, Users } from "lucide-react";
 import Topbar from "@/components/layout/Topbar";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { useAuth } from "@/contexts/AuthContext";
@@ -62,6 +62,14 @@ const sections = [
       "Conecta WAHA, el grupo interno, el bot de consultas y avisos al crear o asignar tareas/tickets.",
     icon: MessageCircle,
     cta: "Abrir WhatsApp →",
+  },
+  {
+    href: "/configuracion/agente-tickets",
+    title: "Agente de tickets",
+    description:
+      "Reglas por origen Ofsercont o Relavera: modo manual o automático, acciones de IA/código y avisos por WhatsApp.",
+    icon: Bot,
+    cta: "Configurar agente →",
   },
 ] as const;
 

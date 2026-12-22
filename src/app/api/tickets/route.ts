@@ -35,6 +35,7 @@ import {
   registrarAvanceTicket,
   reabrirTicket,
 } from "@/lib/ticket-avances";
+import { dispararAgenteSiAutomatico } from "@/lib/ticket-agente/ejecutar";
 
 export const dynamic = "force-dynamic";
 
@@ -316,6 +317,7 @@ export async function POST(req: NextRequest) {
         prioridad: body.prioridad ? String(body.prioridad) : undefined,
         detalle: body.proceso ? `Proceso: ${String(body.proceso).slice(0, 120)}` : undefined,
       });
+      void dispararAgenteSiAutomatico(db, (ticket as { Tic_Cod: number }).Tic_Cod);
       return NextResponse.json({ success: true, ticket });
     }
 

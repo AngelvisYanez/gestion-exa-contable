@@ -22,6 +22,7 @@ export async function middleware(req: NextRequest) {
     pathname.startsWith("/api/capturas") ||
     pathname.startsWith("/api/whatsapp/webhook") ||
     pathname.startsWith("/api/whatsapp/cron") ||
+    pathname.startsWith("/api/tickets/agente/cron") ||
     pathname.startsWith("/_next") ||
     pathname === "/favicon.ico" ||
     pathname === "/favicon.png" ||
