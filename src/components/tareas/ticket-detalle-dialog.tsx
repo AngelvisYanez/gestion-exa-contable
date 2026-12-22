@@ -1,17 +1,14 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
-  Building2,
-  CalendarClock,
+  Bot,
   Camera,
   FileText,
   History,
   Loader2,
   Paperclip,
-  Phone,
   Ticket,
-  User,
   Wrench,
 } from "lucide-react";
 import type { Tarea } from "@/components/dashboard/types";
@@ -123,6 +120,7 @@ export function TicketDetalleDialog({ ticket, onClose, onReabrir, onRegistrarAva
   const ticCod = ticket?.Tic_Cod ?? ticket?.Tar_Cod ?? 0;
   const tareaVinculada = ticket?.Tar_Cod_Vinculado ?? 0;
   const [tab, setTab] = useState("detalle");
+  const scrollBody = useRef<HTMLDivElement>(null);
   const [capturasDias, setCapturasDias] = useState<(typeof CAPTURA_DIAS)[number] | "rango" | "todo">(
     30
   );
@@ -141,7 +139,11 @@ export function TicketDetalleDialog({ ticket, onClose, onReabrir, onRegistrarAva
   const [avancesKey, setAvancesKey] = useState("");
   const [compartirEstado, setCompartirEstado] = useState<CompartirEstado>(null);
   const ticketKey = `${ticket?.Db_Origen || db}:${ticCod}`;
-  useEffect(() => setErrorReabrir(""), [ticketKey]);
+  useEffect(() => {
+    setErrorReabrir("");
+    setTab("detalle");
+    setPreview(null);
+  }, [ticketKey]);
   const avancesActuales = avancesKey === ticketKey ? avances : [];
 
   const textoCompartir = () => ticket ? textoParaCompartir(ticket, avancesActuales) : "";
@@ -160,7 +162,7 @@ export function TicketDetalleDialog({ ticket, onClose, onReabrir, onRegistrarAva
     if (ticket.Asignados?.length) {
       items.push({
         key: "asignacion",
-        label: "Asignacion",
+        label: "Asignación",
         detail: `Asignado a ${ticket.Asignados.map((a) => a.Nombre).join(", ")}`,
         at: ticket.Fecha_Asignacion || ticket.Ava_Ultima_Fecha || ticket.Tar_Fecha_Inicio,
       });
@@ -169,7 +171,7 @@ export function TicketDetalleDialog({ ticket, onClose, onReabrir, onRegistrarAva
       items.push({
         key: "proceso",
         label: "En proceso",
-        detail: "El ticket esta en atencion",
+        detail: "El ticket está en atención",
         at: ticket.Ava_Ultima_Fecha,
       });
     }
@@ -248,162 +250,128 @@ export function TicketDetalleDialog({ ticket, onClose, onReabrir, onRegistrarAva
     };
   }, [open, isManager, ticCod, tab, capturasDias, rangoDesde, rangoHasta, db]);
 
+  const datos = [
+    { etiqueta: "Empresa", valor: ticket?.Emp_Nom, anchoCompleto: true },
+    { etiqueta: "Responsables", valor: ticket?.Asignados?.map((a) => a.Nombre).join(", ") || "Sin asignar", anchoCompleto: true },
+    { etiqueta: "Llegada", valor: ticket?.Tar_Fecha_Inicio && fmtFechaHoraZona(ticket.Tar_Fecha_Inicio) },
+    { etiqueta: "Asignado el", valor: ticket?.Fecha_Asignacion && fmtFechaHoraZona(ticket.Fecha_Asignacion) },
+    { etiqueta: "Cierre", valor: ticket?.Tar_Fecha_Culminacion && fmtFechaHoraZona(ticket.Tar_Fecha_Culminacion) },
+    { etiqueta: "Enviado por", valor: ticket?.Enviado_Por },
+    { etiqueta: "Creado por", valor: ticket?.Creador_Nombre !== ticket?.Enviado_Por ? ticket?.Creador_Nombre : null },
+    { etiqueta: "Teléfono", valor: ticket?.Tic_Tel },
+    { etiqueta: "Proceso", valor: ticket?.Proceso },
+    { etiqueta: "Módulo", valor: ticket?.Modulo },
+  ];
+  const porcentaje = ticket?.Ava_Porcentaje ?? 0;
+
+  function cerrarDetalle() {
+    setCompartirEstado(null);
+    setPreview(null);
+    setTab("detalle");
+    onClose();
+  }
+
   return (
-    <Dialog
-      open={open}
-      onOpenChange={(o) => {
-        if (!o) {
-          onClose();
-          setTab("detalle");
-          setPreview(null);
-        }
-      }}
-    >
-      <DialogContent className="flex max-h-[92dvh] max-w-lg flex-col gap-0 overflow-hidden p-0">
-        <div className="shrink-0 space-y-2 border-b border-border/60 px-4 pb-4 pt-6 sm:px-6">
+    <Dialog open={open} onOpenChange={(visible) => { if (!visible) cerrarDetalle(); }}>
+      <DialogContent className="flex flex-col gap-0 overflow-hidden p-0 sm:max-w-[1120px] sm:p-0">
+        <div className="shrink-0 border-b border-border/60 px-4 pb-3 pt-4 sm:px-6 sm:pb-4 sm:pt-5">
           <DialogHeader className="space-y-2 text-left">
-            <div className="flex flex-wrap items-center gap-2 pr-8">
-              <span className="inline-flex items-center gap-1 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800">
-                <Ticket className="size-3" />
-                Ticket
-              </span>
-              <span className="font-mono text-xs text-muted-foreground">
-                #{ticket?.Tic_Cod ?? ticket?.Tar_Cod}
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center gap-1.5 rounded-md bg-amber-100 px-2 py-1 text-xs font-semibold text-amber-800">
+                <Ticket className="size-3.5" />
+                Ticket #{ticCod}
               </span>
               <PrioridadBadge prioridad={ticket?.Tar_Prioridad ?? "Media"} />
               <EstadoBadge estado={ticket?.Tar_Estado ?? ""} />
             </div>
-            <DialogTitle className="text-xl leading-snug">{ticket?.Tar_Titulo}</DialogTitle>
+            <DialogTitle className="break-words text-xl leading-snug sm:text-2xl">{ticket?.Tar_Titulo}</DialogTitle>
             <DialogDescription className="sr-only">Detalle del ticket</DialogDescription>
           </DialogHeader>
         </div>
 
-        <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4 sm:px-6">
-          <Tabs value={tab} onValueChange={setTab}>
+        <Tabs
+          className="flex min-h-0 flex-1 flex-col"
+          value={tab}
+          onValueChange={(value) => {
+            setTab(value);
+            if (scrollBody.current) scrollBody.current.scrollTop = 0;
+          }}
+        >
+          <div className="shrink-0 border-b border-border/60 px-4 py-2 sm:px-6">
             <TabsList
+              aria-label="Secciones del ticket"
               className={cn(
-                "grid h-auto gap-1 max-sm:flex",
-                isManager ? "grid-cols-3" : "grid-cols-2"
+                "grid h-auto gap-1 overflow-visible sm:max-w-lg",
+                isManager ? "grid-cols-2 min-[380px]:grid-cols-4" : "grid-cols-3"
               )}
             >
-              <TabsTrigger value="detalle" className="gap-1.5 text-xs sm:text-sm">
-                <FileText className="size-3.5 shrink-0" />
+              <TabsTrigger value="detalle" className="min-w-0 gap-1.5 px-2">
+                <FileText className="hidden size-4 shrink-0 sm:block" />
                 Detalle
               </TabsTrigger>
-              <TabsTrigger value="timeline" className="gap-1.5 text-xs sm:text-sm">
-                <History className="size-3.5 shrink-0" />
-                Timeline
+              {ticCod > 0 && (
+                <TabsTrigger value="agente" className="min-w-0 gap-1.5 px-2">
+                  <Bot className="hidden size-4 shrink-0 sm:block" />
+                  Agente
+                </TabsTrigger>
+              )}
+              <TabsTrigger value="timeline" className="min-w-0 gap-1.5 px-2">
+                <History className="hidden size-4 shrink-0 sm:block" />
+                Historial
               </TabsTrigger>
               {isManager && (
-                <TabsTrigger value="capturas" className="gap-1.5 text-xs sm:text-sm">
-                  <Camera className="size-3.5 shrink-0" />
+                <TabsTrigger value="capturas" className="min-w-0 gap-1.5 px-2">
+                  <Camera className="hidden size-4 shrink-0 sm:block" />
                   Capturas
                 </TabsTrigger>
               )}
             </TabsList>
+          </div>
 
-            <TabsContent value="detalle" className="mt-4 space-y-4">
-              <div className="space-y-2 rounded-xl border border-border/70 p-3 text-sm">
-                <div className="flex items-center gap-2">
-                  <CalendarClock className="size-4 text-muted-foreground" />
-                  <span className="text-muted-foreground">Llegada:</span>
-                  <strong>{fmtDate(ticket?.Tar_Fecha_Inicio)}</strong>
-                </div>
-                {ticket?.Fecha_Asignacion && (
-                  <div className="flex items-center gap-2">
-                    <CalendarClock className="size-4 text-sky-700" />
-                    <span className="text-muted-foreground">Asignado el:</span>
-                    <strong>{fmtFechaHoraZona(ticket.Fecha_Asignacion)}</strong>
+          <div ref={scrollBody} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-4 sm:px-6 sm:py-5">
+            <TabsContent value="detalle" className="mt-0 space-y-6">
+              <div className="grid items-start gap-4 md:grid-cols-[minmax(0,1fr)_minmax(15rem,0.53fr)]">
+                <section className="min-w-0 rounded-xl border border-border/70 p-4 sm:p-5">
+                  <h3 className="mb-2 text-base font-semibold">Descripción</h3>
+                  <RichTextHtml
+                    html={ticket?.Tar_Descripcion}
+                    className="break-words text-base leading-relaxed [&_img]:max-w-full"
+                    empty="Sin descripción."
+                  />
+                </section>
+
+                <section className="min-w-0 space-y-4 rounded-xl border border-border/70 bg-muted/30 p-4">
+                  <div>
+                    <h3 className="text-base font-semibold">Datos del ticket</h3>
+                    <div className="mt-2 flex items-center justify-between gap-3 text-sm">
+                      <span className="text-muted-foreground">Avance</span>
+                      <strong className="tabular-nums">{porcentaje}%</strong>
+                    </div>
+                    <progress
+                      aria-label="Avance del ticket"
+                      value={porcentaje}
+                      max={100}
+                      className="mt-1 block h-2 w-full overflow-hidden rounded-full bg-muted [&::-moz-progress-bar]:bg-emerald-600 [&::-webkit-progress-bar]:bg-muted [&::-webkit-progress-value]:bg-emerald-600"
+                    />
                   </div>
-                )}
-                <div className="flex items-center gap-2">
-                  <span className="text-muted-foreground">Avance:</span>
-                  <strong className="tabular-nums">{ticket?.Ava_Porcentaje || 0}%</strong>
-                </div>
-                {ticket?.Tar_Fecha_Culminacion && (
-                  <div className="flex items-center gap-2">
-                    <CalendarClock className="size-4 text-emerald-600" />
-                    <span className="text-muted-foreground">Cierre:</span>
-                    <strong>{fmtDate(ticket.Tar_Fecha_Culminacion)}</strong>
-                  </div>
-                )}
-                {ticket?.Asignados?.length ? (
-                  <div className="flex items-center gap-2">
-                    <User className="size-4 text-muted-foreground" />
-                    <span className="text-muted-foreground">Asignado:</span>
-                    <strong className="truncate">
-                      {ticket.Asignados.map((a) => a.Nombre).join(", ")}
-                    </strong>
-                  </div>
-                ) : (
-                  <div className="flex items-center gap-2 text-muted-foreground">
-                    <User className="size-4" />
-                    Sin asignar
-                  </div>
-                )}
-                {ticket?.Enviado_Por && (
-                  <div className="flex items-center gap-2">
-                    <User className="size-4 text-muted-foreground" />
-                    <span className="text-muted-foreground">Enviado por:</span>
-                    <strong className="truncate">{ticket.Enviado_Por}</strong>
-                  </div>
-                )}
-                {ticket?.Creador_Nombre && ticket.Creador_Nombre !== ticket.Enviado_Por && (
-                  <div className="flex items-center gap-2">
-                    <User className="size-4 text-muted-foreground" />
-                    <span className="text-muted-foreground">Creado por:</span>
-                    <strong className="truncate">{ticket.Creador_Nombre}</strong>
-                  </div>
-                )}
-                {ticket?.Emp_Nom && (
-                  <div className="flex items-center gap-2">
-                    <Building2 className="size-4 text-muted-foreground" />
-                    <span className="text-muted-foreground">Empresa:</span>
-                    <strong className="truncate">{ticket.Emp_Nom}</strong>
-                  </div>
-                )}
-                {ticket?.Tic_Tel && (
-                  <div className="flex items-center gap-2">
-                    <Phone className="size-4 text-muted-foreground" />
-                    <span className="text-muted-foreground">Telefono:</span>
-                    <strong>{ticket.Tic_Tel}</strong>
-                  </div>
-                )}
-                {ticket?.Proceso && (
-                  <div className="flex items-center gap-2">
-                    <Wrench className="size-4 text-muted-foreground" />
-                    <span className="text-muted-foreground">Proceso:</span>
-                    <strong>{ticket.Proceso}</strong>
-                  </div>
-                )}
-                {ticket?.Modulo && (
-                  <div className="flex items-center gap-2">
-                    <span className="text-muted-foreground">Módulo:</span>
-                    <strong>{ticket.Modulo}</strong>
-                  </div>
-                )}
+                  <dl className="grid grid-cols-2 gap-x-4 gap-y-3 md:grid-cols-1 lg:grid-cols-2">
+                    {datos.map(({ etiqueta, valor, anchoCompleto }) => valor && (
+                      <div key={etiqueta} className={cn("min-w-0", anchoCompleto && "col-span-full")}>
+                        <dt className="text-sm text-muted-foreground">{etiqueta}</dt>
+                        <dd className="break-words text-sm font-medium">{valor}</dd>
+                      </div>
+                    ))}
+                  </dl>
+                </section>
               </div>
-
-              {ticCod > 0 ? (
-                <TicketAgentePanel ticCod={ticCod} dbOrigen={ticket?.Db_Origen || db} />
-              ) : null}
-
-              <section>
-                <h3 className="mb-1.5 text-xs font-bold uppercase tracking-wide text-muted-foreground">
-                  Descripcion
-                </h3>
-                <div className="rounded-xl bg-muted/40 p-3">
-                  <RichTextHtml html={ticket?.Tar_Descripcion} />
-                </div>
-              </section>
 
               {(ticket?.Adjuntos_Exa?.length ?? 0) > 0 && (
                 <section>
-                  <h3 className="mb-1.5 flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide text-muted-foreground">
+                  <h3 className="mb-2 flex items-center gap-2 text-base font-semibold">
                     <Paperclip className="size-3.5" />
                     Archivos del cliente (EXA)
                   </h3>
-                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
                     {ticket!.Adjuntos_Exa!.map((f) =>
                       f.esImagen ? (
                         <button
@@ -414,20 +382,20 @@ export function TicketDetalleDialog({ ticket, onClose, onReabrir, onRegistrarAva
                           className="overflow-hidden rounded-lg border border-border/70"
                         >
                           {/* eslint-disable-next-line @next/next/no-img-element */}
-                          <img src={f.url} alt={f.nombre} className="aspect-square w-full object-cover" />
+                          <img src={f.url} alt={f.nombre} className="aspect-video w-full object-cover" />
                         </button>
                       ) : esPdfAdjunto(f) ? (
                         <button
                           key={f.ruta}
                           type="button"
                           onClick={() => setPreview({ url: f.url, nombre: f.nombre, tipo: "pdf" })}
-                          className="flex aspect-square flex-col items-center justify-center gap-1 rounded-lg border border-border/70 bg-muted/40 p-2 text-center text-[11px] font-medium hover:bg-muted"
+                          className="flex min-h-28 min-w-0 flex-col items-center justify-center gap-1 rounded-lg border border-border/70 bg-muted/40 p-3 text-center text-sm font-medium hover:bg-muted"
                         >
                           <FileText className="size-5 text-muted-foreground" />
-                          <span className="text-[9px] font-bold uppercase text-muted-foreground">
+                          <span className="text-xs font-semibold uppercase text-muted-foreground">
                             {f.tipo === "solucion" ? "Solución · PDF" : "PDF"}
                           </span>
-                          <span className="line-clamp-2">{f.nombre}</span>
+                          <span className="max-w-full break-words">{f.nombre}</span>
                         </button>
                       ) : (
                         <a
@@ -436,13 +404,13 @@ export function TicketDetalleDialog({ ticket, onClose, onReabrir, onRegistrarAva
                           target="_blank"
                           rel="noreferrer"
                           download
-                          className="flex aspect-square flex-col items-center justify-center gap-1 rounded-lg border border-border/70 bg-muted/40 p-2 text-center text-[11px] font-medium hover:bg-muted"
+                          className="flex min-h-28 min-w-0 flex-col items-center justify-center gap-1 rounded-lg border border-border/70 bg-muted/40 p-3 text-center text-sm font-medium hover:bg-muted"
                         >
                           <FileText className="size-5 text-muted-foreground" />
-                          <span className="text-[9px] font-bold uppercase text-muted-foreground">
+                          <span className="text-xs font-semibold uppercase text-muted-foreground">
                             {f.tipo === "solucion" ? "Solución" : evidenciaLabel(f.nombre)}
                           </span>
-                          <span className="line-clamp-2">{f.nombre}</span>
+                          <span className="max-w-full break-words">{f.nombre}</span>
                         </a>
                       )
                     )}
@@ -452,12 +420,12 @@ export function TicketDetalleDialog({ ticket, onClose, onReabrir, onRegistrarAva
 
               {avancesActuales.length > 0 && (
                 <section className="space-y-2">
-                  <h3 className="text-xs font-bold uppercase tracking-wide text-muted-foreground">
+                  <h3 className="text-base font-semibold">
                     Avances
                   </h3>
                   {avancesActuales.map((a) => (
-                    <article key={a.Ava_Cod} className="rounded-xl border border-border/70 p-3">
-                      <div className="flex flex-wrap items-baseline gap-2 text-xs">
+                    <article key={a.Ava_Cod} className="rounded-xl border border-border/70 p-4">
+                      <div className="flex flex-wrap items-baseline gap-2 text-sm">
                         <strong className="tabular-nums">{a.Ava_Porcentaje}%</strong>
                         <span className="font-semibold">{a.Autor || "Sin nombre"}</span>
                         {a.Ava_Fecha && (
@@ -470,7 +438,7 @@ export function TicketDetalleDialog({ ticket, onClose, onReabrir, onRegistrarAva
                         </div>
                       )}
                       {a.adjuntos.length > 0 && (
-                        <div className="mt-2 grid grid-cols-2 gap-2">
+                        <div className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
                           {a.adjuntos.map((f) =>
                             f.esImagen ? (
                               <button
@@ -488,10 +456,10 @@ export function TicketDetalleDialog({ ticket, onClose, onReabrir, onRegistrarAva
                                 key={f.ruta}
                                 type="button"
                                 onClick={() => setPreview({ url: f.url, nombre: f.nombre, tipo: "pdf" })}
-                                className="flex items-center gap-2 rounded-lg border px-2 py-2 text-left text-[11px]"
+                                className="flex min-w-0 items-center gap-2 rounded-lg border p-3 text-left text-sm"
                               >
                                 <FileText className="size-4 shrink-0" />
-                                <span className="line-clamp-2">{f.nombre}</span>
+                                <span className="max-w-full break-words">{f.nombre}</span>
                               </button>
                             ) : (
                               <a
@@ -502,7 +470,7 @@ export function TicketDetalleDialog({ ticket, onClose, onReabrir, onRegistrarAva
                                 className="flex items-center gap-2 rounded-lg border px-2 py-2 text-[11px]"
                               >
                                 <FileText className="size-4 shrink-0" />
-                                <span className="line-clamp-2">{f.nombre}</span>
+                                <span className="max-w-full break-words">{f.nombre}</span>
                               </a>
                             )
                           )}
@@ -515,10 +483,10 @@ export function TicketDetalleDialog({ ticket, onClose, onReabrir, onRegistrarAva
 
               {(ticket?.Evidencias?.length ?? 0) > 0 && (
                 <section>
-                  <h3 className="mb-1.5 text-xs font-bold uppercase tracking-wide text-muted-foreground">
+                  <h3 className="mb-2 text-base font-semibold">
                     Evidencias
                   </h3>
-                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
                     {ticket!.Evidencias!.map((f) =>
                       f.esImagen ? (
                         <button
@@ -529,18 +497,18 @@ export function TicketDetalleDialog({ ticket, onClose, onReabrir, onRegistrarAva
                           className="overflow-hidden rounded-lg border border-border/70"
                         >
                           {/* eslint-disable-next-line @next/next/no-img-element */}
-                          <img src={f.url} alt={f.nombre} className="aspect-square w-full object-cover" />
+                          <img src={f.url} alt={f.nombre} className="aspect-video w-full object-cover" />
                         </button>
                       ) : esPdfAdjunto(f) ? (
                         <button
                           key={f.ruta}
                           type="button"
                           onClick={() => setPreview({ url: f.url, nombre: f.nombre, tipo: "pdf" })}
-                          className="flex aspect-square flex-col items-center justify-center gap-1 rounded-lg border border-border/70 bg-muted/40 p-2 text-center text-[11px] font-medium hover:bg-muted"
+                          className="flex min-h-28 min-w-0 flex-col items-center justify-center gap-1 rounded-lg border border-border/70 bg-muted/40 p-3 text-center text-sm font-medium hover:bg-muted"
                         >
                           <FileText className="size-5 text-muted-foreground" />
-                          <span className="text-[9px] font-bold uppercase text-muted-foreground">PDF</span>
-                          <span className="line-clamp-2">{f.nombre}</span>
+                          <span className="text-xs font-semibold uppercase text-muted-foreground">PDF</span>
+                          <span className="max-w-full break-words">{f.nombre}</span>
                         </button>
                       ) : (
                         <a
@@ -549,13 +517,13 @@ export function TicketDetalleDialog({ ticket, onClose, onReabrir, onRegistrarAva
                           target="_blank"
                           rel="noreferrer"
                           download
-                          className="flex aspect-square flex-col items-center justify-center gap-1 rounded-lg border border-border/70 bg-muted/40 p-2 text-center text-[11px] font-medium hover:bg-muted"
+                          className="flex min-h-28 min-w-0 flex-col items-center justify-center gap-1 rounded-lg border border-border/70 bg-muted/40 p-3 text-center text-sm font-medium hover:bg-muted"
                         >
                           <FileText className="size-5 text-muted-foreground" />
-                          <span className="text-[9px] font-bold uppercase text-muted-foreground">
+                          <span className="text-xs font-semibold uppercase text-muted-foreground">
                             {evidenciaLabel(f.nombre)}
                           </span>
-                          <span className="line-clamp-2">{f.nombre}</span>
+                          <span className="max-w-full break-words">{f.nombre}</span>
                         </a>
                       )
                     )}
@@ -565,19 +533,25 @@ export function TicketDetalleDialog({ ticket, onClose, onReabrir, onRegistrarAva
 
               {ticket?.Tic_Obs && ticket.Tic_Obs !== "N/A" && ticket.Tic_Obs !== ticket.Proceso && (
                 <section>
-                  <h3 className="mb-1.5 text-xs font-bold uppercase tracking-wide text-muted-foreground">
+                  <h3 className="mb-2 text-base font-semibold">
                     Observaciones
                   </h3>
-                  <p className="whitespace-pre-wrap rounded-xl bg-muted/40 p-3 text-sm leading-relaxed">
+                  <p className="whitespace-pre-wrap break-words rounded-xl bg-muted/40 p-4 text-base leading-relaxed">
                     {ticket.Tic_Obs}
                   </p>
                 </section>
               )}
             </TabsContent>
 
-            <TabsContent value="timeline" className="mt-4">
+            {ticCod > 0 && (
+              <TabsContent value="agente" forceMount className="mt-0 data-[state=inactive]:hidden">
+                <TicketAgentePanel key={ticketKey} ticCod={ticCod} dbOrigen={ticket?.Db_Origen || db} />
+              </TabsContent>
+            )}
+
+            <TabsContent value="timeline" className="mt-0">
               {timeline.length === 0 ? (
-                <p className="rounded-lg border border-dashed border-border/70 py-10 text-center text-xs text-muted-foreground">
+                <p className="rounded-lg border border-dashed border-border/70 py-10 text-center text-sm text-muted-foreground">
                   Sin eventos registrados.
                 </p>
               ) : (
@@ -585,7 +559,7 @@ export function TicketDetalleDialog({ ticket, onClose, onReabrir, onRegistrarAva
                   {timeline.map((ev) => (
                     <li key={ev.key} className="relative">
                       <span className="absolute -left-[23px] top-1 size-3 rounded-full border-2 border-background bg-amber-500" />
-                      <div className="flex flex-wrap items-baseline gap-x-2 text-xs">
+                      <div className="flex flex-wrap items-baseline gap-x-2 text-sm">
                         <strong>{ev.label}</strong>
                         {ev.at && <span className="text-muted-foreground">{fmtDate(ev.at)}</span>}
                       </div>
@@ -597,7 +571,7 @@ export function TicketDetalleDialog({ ticket, onClose, onReabrir, onRegistrarAva
             </TabsContent>
 
             {isManager && (
-              <TabsContent value="capturas" className="mt-4 space-y-3">
+              <TabsContent value="capturas" className="mt-0 space-y-3">
                 <p className="text-[11px] text-muted-foreground">
                   Screenshots ligados a este ticket (ExaMonitor). Usa el rango para verificar si se
                   trabajo en la asignacion.
@@ -697,10 +671,10 @@ export function TicketDetalleDialog({ ticket, onClose, onReabrir, onRegistrarAva
                 </div>
               </TabsContent>
             )}
-          </Tabs>
-        </div>
+          </div>
+        </Tabs>
 
-        <div className="shrink-0 border-t border-border/60 px-4 py-4 sm:px-6">
+        <div className="shrink-0 border-t border-border/60 px-4 py-2 sm:px-6 sm:py-3">
           <span
             aria-live="polite"
             className={cn("mb-2 block text-xs text-muted-foreground", !compartirEstado && "sr-only")}
@@ -710,14 +684,14 @@ export function TicketDetalleDialog({ ticket, onClose, onReabrir, onRegistrarAva
           {errorReabrir && <p role="alert" className="mb-2 text-sm text-destructive">{errorReabrir}</p>}
           <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center sm:justify-end">
             <ShareMenu title={`Ticket #${ticCod}: ${ticket?.Tar_Titulo ?? ""}`} getText={textoCompartir} getUrl={() => ticketDetailUrl(window.location.origin, ticCod, ticket!.Db_Origen || db)} onStatus={setCompartirEstado} disabled={!ticket} />
-            <Button type="button" variant="ghost" className="w-full sm:w-auto" onClick={() => { setCompartirEstado(null); setPreview(null); onClose(); }}>
+            <Button type="button" variant="ghost" className="w-full sm:w-auto" onClick={cerrarDetalle}>
               Cerrar
             </Button>
             {ticket && onConvertirTarea && !cerrado && tareaVinculada <= 0 && (
               <Button
                 type="button"
                 variant="outline"
-                className="w-full sm:w-auto"
+                className="w-full px-2 sm:w-auto sm:px-4"
                 onClick={() => onConvertirTarea(ticket)}
               >
                 <Wrench className="size-4" />
@@ -738,7 +712,12 @@ export function TicketDetalleDialog({ ticket, onClose, onReabrir, onRegistrarAva
               </Button>
             )}
             {ticket && onRegistrarAvance && !cerrado && (
-              <Button type="button" variant="success" className="col-span-2 w-full sm:w-auto" onClick={() => onRegistrarAvance(ticket)}>
+              <Button
+                type="button"
+                variant="success"
+                className={cn("w-full px-2 sm:w-auto sm:px-4", (!onConvertirTarea || tareaVinculada > 0) && "col-span-2")}
+                onClick={() => onRegistrarAvance(ticket)}
+              >
                 Registrar avance
               </Button>
             )}
