@@ -1,6 +1,8 @@
 import { z } from "zod";
 import {
   TICKET_AGENTE_ACCIONES,
+  TICKET_AGENTE_ACCIONES_GUIA,
+  TICKET_AGENTE_CATEGORIAS,
   TICKET_AGENTE_DESTINOS,
   TICKET_AGENTE_MODOS,
   TICKET_AGENTE_ORIGENES,
@@ -25,10 +27,17 @@ export const ticketAgenteReglaObjectSchema = z.object({
   activa: z.boolean(),
   origen: z.enum(TICKET_AGENTE_ORIGENES),
   modo: z.enum(TICKET_AGENTE_MODOS),
-  acciones: z.array(z.enum(TICKET_AGENTE_ACCIONES)).min(1, "Selecciona al menos una acción."),
+  acciones: z.array(z.enum(TICKET_AGENTE_ACCIONES)).min(1, "Selecciona al menos una acción de código."),
+  accionGuia: z.enum(TICKET_AGENTE_ACCIONES_GUIA),
+  accionCodigo: z.enum(TICKET_AGENTE_ACCIONES),
   destino: z.enum(TICKET_AGENTE_DESTINOS),
   grupoChatId: grupoChatId.optional().nullable(),
   notificarCliente: z.boolean(),
+  notificarGuia: z.boolean(),
+  destinoGuia: z.enum(TICKET_AGENTE_DESTINOS),
+  notificarClienteGuia: z.boolean(),
+  umbralCodigo: z.number().int().min(0).max(100),
+  contextoGuia: z.string().trim().max(8000).optional().nullable(),
   repoRef: repoRef.optional().nullable(),
   prioridad: z.number().int().min(1).max(9999),
   esGlobal: z.boolean().optional(),
@@ -65,8 +74,14 @@ export const ticketAgenteAccionSchema = z.object({
     "plantear_solucion",
     "lanzar_agente_codigo",
     "resolver_automaticamente",
+    "plantear_guia",
+    "solo_notificar",
     "reenviar_whatsapp",
+    "enviar_guia_cliente",
+    "reclasificar",
+    "clasificar",
   ]),
+  categoria: z.enum(TICKET_AGENTE_CATEGORIAS).optional(),
 });
 
 export const ticketAgentePruebaSchema = z.object({

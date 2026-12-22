@@ -396,9 +396,16 @@ model aud_ticket_agente_reglas {
   Reg_Origen            String    @default("todos") @db.VarChar(40)
   Reg_Modo              String    @default("manual") @db.VarChar(20)
   Reg_Acciones          String    @default("plantear_solucion") @db.VarChar(120)
+  Reg_Accion_Guia       String    @default("plantear_guia") @db.VarChar(40)
+  Reg_Accion_Codigo     String    @default("plantear_solucion") @db.VarChar(40)
   Reg_Destino           String    @default("equipo") @db.VarChar(20)
   Reg_Grupo_ChatId      String?   @db.VarChar(120)
   Reg_Notificar_Cliente String    @default("I") @db.Char(1)
+  Reg_Notificar_Guia    String    @default("A") @db.Char(1)
+  Reg_Destino_Guia      String    @default("equipo") @db.VarChar(20)
+  Reg_Notificar_Cliente_Guia String @default("I") @db.Char(1)
+  Reg_Umbral_Codigo     Int       @default(70)
+  Reg_Contexto_Guia     String?   @db.Text
   Reg_Repo_Ref          String?   @db.VarChar(80)
   Reg_Prioridad         Int       @default(100)
   Reg_Es_Global         String    @default("I") @db.Char(1)
@@ -427,6 +434,11 @@ model aud_ticket_agente_ejecuciones {
   Eje_Wa_Detalle  String?   @db.Text
   Eje_Error       String?   @db.Text
   Eje_Usu_Cod     Int?
+  Eje_Categoria   String?   @db.VarChar(20)
+  Eje_Confianza   Int?
+  Eje_Motivo      String?   @db.VarChar(255)
+  Eje_Clasif_Fuente String? @db.VarChar(20)
+  Eje_Reclasificada String  @default("I") @db.Char(1)
   Eje_Creado      DateTime? @db.DateTime
   Eje_Actualizado DateTime? @db.DateTime
 

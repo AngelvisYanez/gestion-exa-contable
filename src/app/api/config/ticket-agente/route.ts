@@ -82,8 +82,14 @@ export async function POST(req: NextRequest) {
 
     if (action === "crear") {
       const parsed = ticketAgenteReglaSchema.safeParse({
+        accionGuia: "plantear_guia",
+        accionCodigo: "plantear_solucion",
+        notificarGuia: true,
+        destinoGuia: "equipo",
+        notificarClienteGuia: false,
         ...body,
         prioridad: Number(body.prioridad ?? 100),
+        umbralCodigo: body.umbralCodigo == null ? 70 : Number(body.umbralCodigo),
       });
       if (!parsed.success) return deny(zodErrorMessage(parsed.error), 400);
       const regla = await crearReglaAgente(parsed.data);
@@ -154,6 +160,7 @@ export async function PUT(req: NextRequest) {
       ...body,
       Reg_Cod: Number(body.Reg_Cod),
       prioridad: body.prioridad == null ? undefined : Number(body.prioridad),
+      umbralCodigo: body.umbralCodigo == null ? undefined : Number(body.umbralCodigo),
     });
     if (!parsed.success) return deny(zodErrorMessage(parsed.error), 400);
     const { Reg_Cod, ...patch } = parsed.data;

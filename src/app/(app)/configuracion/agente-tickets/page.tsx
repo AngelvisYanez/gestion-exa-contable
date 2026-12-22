@@ -25,11 +25,15 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { Textarea } from "@/components/ui/textarea";
 import {
+  ACCION_GUIA_LABEL,
   ACCION_LABEL,
   ORIGEN_LABEL,
   TICKET_AGENTE_ACCIONES,
+  TICKET_AGENTE_ACCIONES_GUIA,
   type TicketAgenteAccion,
+  type TicketAgenteAccionGuia,
   type TicketAgenteDestino,
   type TicketAgenteModo,
   type TicketAgenteOrigenRegla,
@@ -45,9 +49,16 @@ type FormState = {
   origen: TicketAgenteOrigenRegla;
   modo: TicketAgenteModo;
   acciones: TicketAgenteAccion[];
+  accionGuia: TicketAgenteAccionGuia;
+  accionCodigo: TicketAgenteAccion;
   destino: TicketAgenteDestino;
   grupoChatId: string;
   notificarCliente: boolean;
+  notificarGuia: boolean;
+  destinoGuia: TicketAgenteDestino;
+  notificarClienteGuia: boolean;
+  umbralCodigo: number;
+  contextoGuia: string;
   repoRef: string;
   prioridad: number;
   esGlobal: boolean;
@@ -59,9 +70,16 @@ const EMPTY: FormState = {
   origen: "todos",
   modo: "manual",
   acciones: ["plantear_solucion"],
+  accionGuia: "plantear_guia",
+  accionCodigo: "plantear_solucion",
   destino: "equipo",
   grupoChatId: "",
   notificarCliente: false,
+  notificarGuia: true,
+  destinoGuia: "equipo",
+  notificarClienteGuia: false,
+  umbralCodigo: 70,
+  contextoGuia: "",
   repoRef: "",
   prioridad: 100,
   esGlobal: false,
@@ -75,9 +93,16 @@ function fromRegla(regla: TicketAgenteRegla): FormState {
     origen: regla.Reg_Origen,
     modo: regla.Reg_Modo,
     acciones: regla.Reg_Acciones,
+    accionGuia: regla.Reg_Accion_Guia,
+    accionCodigo: regla.Reg_Accion_Codigo,
     destino: regla.Reg_Destino,
     grupoChatId: regla.Reg_Grupo_ChatId || "",
     notificarCliente: regla.Reg_Notificar_Cliente,
+    notificarGuia: regla.Reg_Notificar_Guia,
+    destinoGuia: regla.Reg_Destino_Guia,
+    notificarClienteGuia: regla.Reg_Notificar_Cliente_Guia,
+    umbralCodigo: regla.Reg_Umbral_Codigo,
+    contextoGuia: regla.Reg_Contexto_Guia || "",
     repoRef: regla.Reg_Repo_Ref || "",
     prioridad: regla.Reg_Prioridad,
     esGlobal: regla.Reg_Es_Global,
@@ -132,9 +157,16 @@ export default function AgenteTicketsConfigPage() {
       origen: form.origen,
       modo: form.modo,
       acciones: form.acciones,
+      accionGuia: form.accionGuia,
+      accionCodigo: form.accionCodigo,
       destino: form.destino,
       grupoChatId: form.grupoChatId || null,
       notificarCliente: form.notificarCliente,
+      notificarGuia: form.notificarGuia,
+      destinoGuia: form.destinoGuia,
+      notificarClienteGuia: form.notificarClienteGuia,
+      umbralCodigo: Number(form.umbralCodigo) || 70,
+      contextoGuia: form.contextoGuia || null,
       repoRef: form.repoRef || null,
       prioridad: Number(form.prioridad) || 100,
     }),
@@ -426,19 +458,98 @@ export default function AgenteTicketsConfigPage() {
               </div>
             </div>
 
-            <div className="space-y-2">
-              <Label>Acciones habilitadas</Label>
-              {TICKET_AGENTE_ACCIONES.map((accion) => (
-                <label key={accion} className="flex items-center gap-2 text-sm">
-                  <input
-                    type="checkbox"
-                    className="size-4 accent-sky-700"
-                    checked={form.acciones.includes(accion)}
-                    onChange={() => toggleAccion(accion)}
-                  />
-                  {ACCION_LABEL[accion]}
-                </label>
-              ))}
+            <div className="space-y-3 rounded-lg border border-border/70 p-3">
+              <Label>Si el ticket es guía de uso</Label>
+              <p className="text-xs text-muted-foreground">
+                Dudas de menú o de cómo usar una opción. En automático nunca se lanza un agente de código.
+              </p>
+              <Select
+                value={form.accionGuia}
+                onChange={(e) => setForm((f) => ({ ...f, accionGuia: e.target.value as TicketAgenteAccionGuia }))}
+              >
+                {TICKET_AGENTE_ACCIONES_GUIA.map((accion) => (
+                  <option key={accion} value={accion}>
+                    {ACCION_GUIA_LABEL[accion]}
+                  </option>
+                ))}
+              </Select>
+              <div>
+                <Label>Destino WhatsApp para guías</Label>
+                <Select
+                  value={form.destinoGuia}
+                  onChange={(e) => setForm((f) => ({ ...f, destinoGuia: e.target.value as TicketAgenteDestino }))}
+                >
+                  <option value="equipo">Equipo / encargados</option>
+                  <option value="grupo">Grupo vinculado</option>
+                  <option value="ambos">Equipo y grupo</option>
+                </Select>
+              </div>
+              <div className="flex items-center justify-between gap-3">
+                <Label>Notificar guías por WhatsApp</Label>
+                <Switch checked={form.notificarGuia} onCheckedChange={(v) => setForm((f) => ({ ...f, notificarGuia: v }))} />
+              </div>
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <Label>Avisar la guía al cliente</Label>
+                  <p className="text-xs text-muted-foreground">Desactivado por defecto.</p>
+                </div>
+                <Switch
+                  checked={form.notificarClienteGuia}
+                  onCheckedChange={(v) => setForm((f) => ({ ...f, notificarClienteGuia: v }))}
+                />
+              </div>
+            </div>
+
+            <div className="space-y-3 rounded-lg border border-border/70 p-3">
+              <Label>Si el ticket es código / error</Label>
+              <Select
+                value={form.accionCodigo}
+                onChange={(e) => setForm((f) => ({ ...f, accionCodigo: e.target.value as TicketAgenteAccion }))}
+              >
+                {TICKET_AGENTE_ACCIONES.map((accion) => (
+                  <option key={accion} value={accion}>
+                    {ACCION_LABEL[accion]}
+                  </option>
+                ))}
+              </Select>
+              <div>
+                <Label htmlFor="umbral">Umbral de certeza para tratarlo como código (0-100)</Label>
+                <Input
+                  id="umbral"
+                  type="number"
+                  min={0}
+                  max={100}
+                  value={form.umbralCodigo}
+                  onChange={(e) => setForm((f) => ({ ...f, umbralCodigo: Number(e.target.value) }))}
+                />
+                <p className="mt-1 text-xs text-muted-foreground">
+                  Si la clasificación de código queda bajo este umbral, el automático genera guía y no toca el repositorio.
+                </p>
+              </div>
+              <div className="space-y-2">
+                <Label>Acciones manuales de código habilitadas</Label>
+                {TICKET_AGENTE_ACCIONES.map((accion) => (
+                  <label key={accion} className="flex items-center gap-2 text-sm">
+                    <input
+                      type="checkbox"
+                      className="size-4 accent-sky-700"
+                      checked={form.acciones.includes(accion)}
+                      onChange={() => toggleAccion(accion)}
+                    />
+                    {ACCION_LABEL[accion]}
+                  </label>
+                ))}
+              </div>
+            </div>
+
+            <div>
+              <Label htmlFor="contexto">Contexto o guías rápidas del sistema</Label>
+              <Textarea
+                id="contexto"
+                value={form.contextoGuia}
+                onChange={(e) => setForm((f) => ({ ...f, contextoGuia: e.target.value }))}
+                placeholder="Ej. Ofsercont: Contabilidad > Retenciones. Relavera: Inventario > Kardex. No inventar menús que no estén aquí."
+              />
             </div>
 
             <div className="flex items-center justify-between gap-3">

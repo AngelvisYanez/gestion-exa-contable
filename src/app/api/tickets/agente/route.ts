@@ -67,6 +67,10 @@ export async function POST(req: NextRequest) {
       if (!puedeEjecutarCodigo(session)) {
         return deny("Tu rol no puede lanzar acciones de código.");
       }
+    } else if (accion === "reclasificar") {
+      if (!puedeEjecutarCodigo(session) && !hasRolePermission(session, "tickets.asignar")) {
+        return deny("Tu rol no puede reclasificar el ticket.");
+      }
     } else if (!hasRolePermission(session, "tickets.avance") && !hasRolePermission(session, "tickets.asignar")) {
       return deny("Tu rol no puede ejecutar el agente de tickets.");
     }
@@ -75,6 +79,7 @@ export async function POST(req: NextRequest) {
       db: parsed.data.Db_Origen,
       ticCod: parsed.data.Tic_Cod,
       accion,
+      categoria: parsed.data.categoria,
       usuCod: session.usuCod,
     });
     const vista = await vistaAgenteTicket(parsed.data.Db_Origen, parsed.data.Tic_Cod);
