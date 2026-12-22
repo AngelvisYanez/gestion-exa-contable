@@ -90,6 +90,10 @@ function resumenIps(incidencia: Incidencia) {
   return ips.length === 1 ? "IP " + ips[0].ip : ips.length + " IPs";
 }
 
+function etiquetaEmpresa(codigo: number, nombre: string | null) {
+  return nombre ? `${nombre} (#${codigo})` : `Empresa #${codigo}`;
+}
+
 function ResumenEmpresas({ incidencia, className }: { incidencia: Incidencia; className?: string }) {
   const total = incidencia.empresasAfectadas.length;
   if (total === 0) return null;
@@ -917,7 +921,7 @@ export default function IncidenciasPage() {
                   <ul className="space-y-1 text-sm">
                     {detail.empresasAfectadas.map(({ base, codigo, nombre, registros }) => (
                       <li key={`${base}:${codigo}`} className="flex flex-wrap justify-between gap-x-3">
-                        <span>{nombre ?? `Empresa #${codigo}`} <span className="text-xs text-muted-foreground">({base})</span></span>
+                        <span>{etiquetaEmpresa(codigo, nombre)} <span className="text-xs text-muted-foreground">({base})</span></span>
                         <span className="tabular-nums">{registros}</span>
                       </li>
                     ))}
@@ -941,13 +945,13 @@ export default function IncidenciasPage() {
                             <Badge variant={et.tone} className="text-[10px]">{et.texto}</Badge>
                             {u.codigo != null ? (
                               <span>
-                                {u.nombre ?? "Empresa #" + u.codigo}{" "}
-                                <span className="text-xs text-muted-foreground">(#{u.codigo}{u.base ? ", " + u.base : ""})</span>
+                                {etiquetaEmpresa(u.codigo, u.nombre)}
+                                {u.base && <span className="text-xs text-muted-foreground"> ({u.base})</span>}
                               </span>
                             ) : u.candidatas.length > 0 ? (
                               <span className="text-xs">
                                 Candidatas:{" "}
-                                {u.candidatas.map((c) => (c.nombre ?? "Empresa #" + c.codigo) + " (#" + c.codigo + ")").join(", ")}
+                                {u.candidatas.map((c) => etiquetaEmpresa(c.codigo, c.nombre)).join(", ")}
                               </span>
                             ) : null}
                           </span>

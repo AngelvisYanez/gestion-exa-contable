@@ -553,15 +553,16 @@ export function parseErrorLogText(text: string, fuente: string, cortes: CortesIn
     const cuando = b.when ?? new Date();
     const fp = fingerprintOf(titulo || oneLine, archivo, linea, proy);
     const rawCode = monolog?.codigo;
-    const codigo = typeof rawCode === "string" && /^\d+$/.test(rawCode) ? Number(rawCode) : rawCode;
+    const code = typeof rawCode === "string" && /^\d+$/.test(rawCode) ? Number(rawCode) : rawCode;
+    const codigo = typeof code === "number" && Number.isSafeInteger(code) && code > 0 ? code : null;
     const base = monolog?.base;
     const baseEmpresa = typeof base === "string" && BASE_EMPRESA_RE.test(base) ? base : basePorDefecto(proy);
     const empresa = proy && baseEmpresa && BASE_EMPRESA_RE.test(baseEmpresa) &&
-      typeof codigo === "number" && Number.isSafeInteger(codigo) && codigo > 0
+      codigo != null
       ? { proyecto: proy, base: baseEmpresa, codigo }
       : null;
     const ip = monolog ? monolog.ip : extraerIpClienteApache(body);
-    const ocurrencia: OcurrenciaIp = { cuando: cuando.getTime(), ip, empresa, nombre: monolog?.nombre ?? null, proyecto: proy };
+    const ocurrencia: OcurrenciaIp = { cuando: cuando.getTime(), ip, empresa, codigo, nombre: monolog?.nombre ?? null, proyecto: proy };
     const prev = map.get(fp);
     if (prev) {
       prev.mensaje = mensaje.length > prev.mensaje.length ? mensaje.slice(0, 8000) : prev.mensaje;
@@ -604,6 +605,7 @@ type OcurrenciaIp = {
   cuando: number;
   ip: string | null;
   empresa: EmpresaLog | null;
+  codigo: number | null;
   nombre: string | null;
   proyecto: IncProyecto | null;
 };
@@ -733,8 +735,8 @@ function atribuirPorIp(entries: ScannedEntry[]) {
   }
 }
 
-function claveNombre(proy: IncProyecto, u: { base: string | null }, codigo: number | undefined) {
-  return empresaKey({ proyecto: proy, base: u.base ?? basePorDefecto(proy) ?? "", codigo: codigo ?? 0 });
+function claveNombre(proy: IncProyecto, u: { base: string | null }, codigo: number) {
+  return empresaKey({ proyecto: proy, base: u.base ?? basePorDefecto(proy) ?? "", codigo });
 }
 
 function ipsDeIncidencia(log: ScannedEntry | undefined, proy: IncProyecto | null, nombres: Map<string, string>): IncidenciaIp[] {
@@ -743,7 +745,7 @@ function ipsDeIncidencia(log: ScannedEntry | undefined, proy: IncProyecto | null
     registros: u.registros,
     codigo: u.codigo,
     base: u.base,
-    nombre: u.nombre ?? (proy && u.codigo != null ? nombres.get(claveNombre(proy, u, u.codigo ?? undefined)) ?? null : null),
+    nombre: proy && u.codigo != null ? nombres.get(claveNombre(proy, u, u.codigo)) ?? null : null,
     confianza: u.confianza,
     candidatas: u.candidatas.map((c) => ({
       ...c,
@@ -753,46 +755,92 @@ function ipsDeIncidencia(log: ScannedEntry | undefined, proy: IncProyecto | null
   }));
 }
 
-async function nombresEmpresas(entradas: Array<ScannedEntry | undefined>): Promise<Map<string, string>> {
+function nombreEmpresaReal(valor: string | null): string | null {
+  const nombre = valor?.trim();
+  return nombre && !/^s\s*\/\s*n$/i.test(nombre) ? nombre : null;
+}
+
+async function consultarNombresEmpresas(conexion: string, base: string, codigos: Set<number>) {
+  const nombres = new Map<number, string>();
+  if (!BASE_EMPRESA_RE.test(base) || !codigos.size) return nombres;
+  try {
+    // El proyecto elige la conexión. Solo se interpola el esquema validado.
+    const rows = await getPrisma(conexion).$queryRawUnsafe<Array<{ Emp_Cod: number | bigint; Emp_Nom: string | null }>>(
+      `SELECT Emp_Cod, CONVERT(Emp_Nom USING utf8mb4) AS Emp_Nom
+       FROM \`${base}\`.empresas WHERE Emp_Cod IN (${[...codigos].map(() => "?").join(", ")})`,
+      ...codigos
+    );
+    for (const row of rows) {
+      const nombre = nombreEmpresaReal(row.Emp_Nom);
+      if (nombre) nombres.set(Number(row.Emp_Cod), nombre);
+    }
+  } catch {
+    // Una base inaccesible aún permite buscar en el catálogo global.
+  }
+  return nombres;
+}
+
+async function nombresEmpresas(entradas: Array<ScannedEntry | undefined>, escaneadas: ScannedEntry[]) {
+  const monolog = new Map<string, { nombre: string; cuando: number }>();
+  for (const entrada of escaneadas) {
+    for (const o of entrada.ocurrenciasIp) {
+      const nombre = nombreEmpresaReal(o.nombre);
+      if (!o.proyecto || o.codigo == null || !nombre) continue;
+      const key = `${o.proyecto}:${o.codigo}`;
+      const anterior = monolog.get(key);
+      if (!anterior || o.cuando >= anterior.cuando) monolog.set(key, { nombre, cuando: o.cuando });
+    }
+  }
+  const nombres = new Map<string, string>();
   const grupos = new Map<string, { proyecto: IncProyecto; base: string; codigos: Set<number> }>();
   for (const entrada of entradas) {
     const refs: EmpresaLog[] = [...(entrada?.empresas.values() ?? [])];
     for (const u of entrada?.ips ?? []) {
       const proyecto = entrada?.proyecto ?? null;
-      const base = u.base ?? basePorDefecto(proyecto);
-      if (!proyecto || !base) continue;
+      const base = u.base ?? basePorDefecto(proyecto) ?? "";
+      if (!proyecto) continue;
       if (u.codigo != null) refs.push({ proyecto, base, codigo: u.codigo });
       for (const c of u.candidatas) refs.push({ proyecto, base, codigo: c.codigo });
     }
-    for (const { proyecto, base, codigo } of refs) {
+    for (const ref of refs) {
+      const { proyecto, base, codigo } = ref;
+      const avistamiento = monolog.get(`${proyecto}:${codigo}`);
+      if (avistamiento) {
+        nombres.set(empresaKey(ref), avistamiento.nombre);
+        continue;
+      }
       const key = `${proyecto}:${base}`;
       const grupo = grupos.get(key) ?? { proyecto, base, codigos: new Set<number>() };
       grupo.codigos.add(codigo);
       grupos.set(key, grupo);
     }
   }
-  const nombres = new Map<string, string>();
   const local = allowedDatabases().find((id) => id !== "relavera" && !id.startsWith("relavera_"));
   const relavera = Boolean(process.env.RELAVERA_DB_HOST?.trim());
   await Promise.all([...grupos.values()].map(async ({ proyecto, base, codigos }) => {
     const conexion = proyecto === "ofsercont" || proyecto === "erp" ? local : relavera ? "relavera" : null;
-    if (!conexion || !BASE_EMPRESA_RE.test(base)) return;
-    try {
-      // Dat_Dis can be an ERP schema that isn't selectable in Gestión.
-      // The project chooses the server. Only the validated schema is interpolated.
-      const rows = await getPrisma(conexion).$queryRawUnsafe<Array<{ Emp_Cod: number | bigint; Emp_Nom: string | null }>>(
-        `SELECT Emp_Cod, CONVERT(Emp_Nom USING utf8mb4) AS Emp_Nom
-         FROM \`${base}\`.empresas WHERE Emp_Cod IN (${[...codigos].map(() => "?").join(", ")})`,
-        ...codigos
-      );
-      for (const row of rows) {
-        const nombre = row.Emp_Nom?.trim();
-        if (nombre) nombres.set(empresaKey({ proyecto, base, codigo: Number(row.Emp_Cod) }), nombre);
-      }
-    } catch {
-      // A missing schema or unavailable catalog leaves its company codes visible.
+    if (!conexion) return;
+    for (const [codigo, nombre] of await consultarNombresEmpresas(conexion, base, codigos)) {
+      nombres.set(empresaKey({ proyecto, base, codigo }), nombre);
     }
   }));
+
+  const pendientes = new Map<string, number>();
+  for (const { proyecto, base, codigos } of grupos.values()) {
+    if (proyecto !== "erp" && proyecto !== "ofsercont") continue;
+    for (const codigo of codigos) {
+      const key = empresaKey({ proyecto, base, codigo });
+      if (!nombres.has(key)) pendientes.set(key, codigo);
+    }
+  }
+  if (local && pendientes.size) {
+    const baseMaster = (process.env.EXA_MASTER_DB_SCHEMA?.trim() || "exa_master");
+    const catalogo = await consultarNombresEmpresas(local, baseMaster, new Set(pendientes.values()));
+    for (const [key, codigo] of pendientes) {
+      const nombre = catalogo.get(codigo);
+      if (nombre) nombres.set(key, nombre);
+    }
+  }
   return nombres;
 }
 
@@ -1093,7 +1141,7 @@ export async function listIncidencias(
   );
 
   const logEntries = new Map(scan.entries.map((e) => [e.fingerprint, e]));
-  const nombres = await nombresEmpresas(rows.map((r) => logEntries.get(r.Inc_Fingerprint) as ScannedEntry | undefined));
+  const nombres = await nombresEmpresas(rows.map((r) => logEntries.get(r.Inc_Fingerprint)), scan.entries);
   const incidencias: IncidenciaView[] = rows.map((r) => {
     const proy = rowProyecto(r);
     const log = logEntries.get(r.Inc_Fingerprint);
@@ -1121,7 +1169,7 @@ export async function listIncidencias(
       Inc_Cursor_Url: r.Inc_Cursor_Url || null,
       empresasAfectadas,
       registrosSinEmpresa: log?.registrosSinEmpresa ?? 0,
-      ips: ipsDeIncidencia(log as ScannedEntry | undefined, proy, nombres),
+      ips: ipsDeIncidencia(log, log?.proyecto ?? proy, nombres),
       enLog: Boolean(log),
     };
   });
