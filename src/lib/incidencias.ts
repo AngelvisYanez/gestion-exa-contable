@@ -579,7 +579,11 @@ function nodeTitulo(body: string): string {
   const prismaMsg = body.match(/Message: `([^`]+)`/);
   const util = lineas.filter((l) => !NODE_LINEA_GENERICA_RE.test(l));
   let titulo = util[0] ?? lineas[0] ?? "Error";
-  if (prismaMsg && !titulo.includes(prismaMsg[1])) {
+  // Errores con detalle en JSON (Zod y similares): "Error [ZodError]: [" seguido de {"message": "..."}.
+  const jsonMsg = /[[{]\s*$/.test(titulo) ? body.match(/"message"\s*:\s*"((?:\\.|[^"\\])+)"/) : null;
+  if (jsonMsg) {
+    titulo = `${titulo.replace(/:?\s*[[{]\s*$/, "")}: ${jsonMsg[1]}`;
+  } else if (prismaMsg && !titulo.includes(prismaMsg[1])) {
     titulo = /^Raw query failed/i.test(titulo) ? `Prisma: ${prismaMsg[1]}` : `${titulo.replace(/:\s*$/, "")}: ${prismaMsg[1]}`;
   } else if (/:\s*$/.test(titulo) && util[1]) {
     titulo = `${titulo.replace(/:\s*$/, "")}: ${util[1]}`;

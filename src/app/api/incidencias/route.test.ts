@@ -437,3 +437,18 @@ it("separa el mismo error en rutas distintas y prefiere la ruta al chunk compart
     [".next/server/app/api/monitoreo/route.js", 1],
   ]);
 });
+
+it("titula los errores con detalle JSON (Zod) con su mensaje", () => {
+  const text = [
+    "2026-12-23T20:00:57Z [agentPg ERROR] Error [ZodError]: [",
+    "  {",
+    '    "code": "invalid_type",',
+    '    "message": "Expected number, received nan"',
+    "  }",
+    "]",
+    "    at U (/srv/.next-deploy-ab12cd34ef56-x/server/app/api/monitoreo/route.js:229:9662)",
+  ].join("\n");
+  const [entrada] = parseErrorLogText(text, "node3011.log");
+  assert.equal(entrada.titulo, "[agentPg ERROR] Error [ZodError]: Expected number, received nan");
+  assert.equal(entrada.archivo, ".next/server/app/api/monitoreo/route.js");
+});
