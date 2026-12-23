@@ -275,7 +275,7 @@ async function resolveRepoDir(dir: string): Promise<string> {
   }
 }
 
-type Forge = { nombre: "GitLab"; solicitud: "Merge Request"; project: string; token: string | undefined };
+type Forge = { nombre: "GitLab"; solicitud: "Merge Request"; project: string; cloneUrl: string; token: string | undefined };
 
 /** Repositorio HTTPS de gitlab.com y el token del servidor para publicarlo. */
 export function forgeDeRepo(repo: string): Forge {
@@ -284,7 +284,8 @@ export function forgeDeRepo(repo: string): Forge {
   }
   const project = new URL(repo).pathname.slice(1).replace(/\/$/, "").replace(/\.git$/, "");
   if (!project.includes("/")) throw new ProposalError("El repositorio de GitLab no tiene un proyecto válido.");
-  return { nombre: "GitLab", solicitud: "Merge Request", project,
+  // Sin ".git" GitLab responde 301; git no sigue redirecciones (para no enviar el token a otro sitio).
+  return { nombre: "GitLab", solicitud: "Merge Request", project, cloneUrl: `https://gitlab.com/${project}.git`,
     token: process.env.GITLAB_TOKEN?.trim() || process.env.EXA_GITLAB_TOKEN?.trim() || undefined };
 }
 
@@ -297,7 +298,8 @@ async function createMergeRequest(proposal: Proposal, root: string, forge: Forge
   const nombre = NOMBRE_AGENTE[agente];
   const { project, token, solicitud } = forge;
   const esNode = PROYECTOS_NODE_CLI.includes(proposal.proyecto);
-  const { proyecto, repo, startingRef, incCod, evidencia } = proposal;
+  const { proyecto, startingRef, incCod, evidencia } = proposal;
+  const repo = forge.cloneUrl;
   const dir = await mkdtemp(join(root, `inc-${proyecto}-`));
   const base = join(root, `${proyecto}.git`);
   const tree = join(dir, "worktree");

@@ -5,7 +5,7 @@ import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it, type TestContext } from "node:test";
-import { generateWithClaudeCli, generateWithCodexCli, proponerCorreccionCodex, redactarDatosIncidencia } from "./codex-fallback";
+import { forgeDeRepo, generateWithClaudeCli, generateWithCodexCli, proponerCorreccionCodex, redactarDatosIncidencia } from "./codex-fallback";
 
 const spawn = childProcess.spawn;
 const prompt = { system: "Sistema de prueba", user: "Incidencia de prueba" };
@@ -163,6 +163,7 @@ for (const agente of ["codex", "claude"] as const) it(`reserva y publica en segu
       .find((name) => args.includes(name));
     if (command) commands.push(command === "worktree" ? `worktree ${args[args.indexOf(command) + 1]}` : command);
     assert.equal(Boolean(options.env?.GIT_CONFIG_VALUE_0), ["clone", "fetch", "push"].includes(command || ""));
+    if (command === "clone") assert.ok(args.includes("https://gitlab.com/eniebla/exa.git"), "clona con .git");
     if (command === "clone") script = "require('node:fs').mkdirSync(process.argv[1]);";
     if (command === "worktree" && args.includes("-b")) {
       branch = args[args.indexOf("-b") + 1];
@@ -321,4 +322,12 @@ it("Claude se puede deshabilitar", async (t) => {
   const result = await generateWithClaudeCli(prompt);
   assert.equal(result.ok, false);
   assert.match(result.ok ? "" : result.error, /deshabilitado/);
+});
+
+it("clona siempre con .git: sin él GitLab redirige (301) y git no sigue redirecciones", () => {
+  for (const repo of ["https://gitlab.com/exacontable/despacho-exa", "https://gitlab.com/exacontable/despacho-exa.git", "https://gitlab.com/exacontable/despacho-exa/"]) {
+    const forge = forgeDeRepo(repo);
+    assert.equal(forge.cloneUrl, "https://gitlab.com/exacontable/despacho-exa.git");
+    assert.equal(forge.project, "exacontable/despacho-exa");
+  }
 });
