@@ -331,3 +331,26 @@ it("clona siempre con .git: sin él GitLab redirige (301) y git no sigue redirec
     assert.equal(forge.project, "exacontable/despacho-exa");
   }
 });
+
+it("si GitLab no entrega el código, explica el fallo sin jerga de git", { timeout: 20_000 }, async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "codex-test-repos-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  setEnv(t, "CODEX_REPOS_DIR", root);
+  setEnv(t, "CLAUDE_BIN", "claude-falso");
+  setEnv(t, "CLAUDE_ENABLED", "true");
+  setEnv(t, "GITLAB_TOKEN", "token-ficticio");
+  t.mock.method(console, "error", () => {});
+  t.mock.method(childProcess, "spawn", (_bin: string, args: string[], options: SpawnOptions) =>
+    spawn(process.execPath, ["-e", args.includes("clone") ? "process.exit(128)" : ""], options));
+  const fallo = Promise.withResolvers<string>();
+  await proponerCorreccionCodex({
+    proyecto: "erp", repo: "https://gitlab.com/exacontable/exa-ofsercont", startingRef: "server_php8",
+    incCod: 60, evidencia: "log",
+    reservar: async () => {},
+    completar: async () => fallo.reject(new Error("No debía completar")),
+    fallar: async (reason) => fallo.resolve(reason),
+  }, "claude");
+  const motivo = await fallo.promise;
+  assert.match(motivo, /No se pudo descargar el código de ERP Exa Contable desde GitLab/);
+  assert.doesNotMatch(motivo, /código 128|Git \(/);
+});

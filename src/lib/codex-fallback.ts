@@ -289,6 +289,26 @@ export function forgeDeRepo(repo: string): Forge {
     token: process.env.GITLAB_TOKEN?.trim() || process.env.EXA_GITLAB_TOKEN?.trim() || undefined };
 }
 
+const NOMBRE_PROYECTO: Record<Project, string> = {
+  ofsercont: "EXA Ofsercont", erp: "ERP Exa Contable", relavera: "EXA Relavera",
+  despacho: "Despacho EXA", gestion: "Gestión EXA", ati: "ATI EXA",
+};
+
+/** Mensaje para el usuario cuando falla un paso de git; el detalle técnico queda en el log del servidor. */
+function mensajeGit(proyecto: Project, step: string, error: ProcessError) {
+  console.error(`Propuesta de ${proyecto}: ${error.message}`);
+  const nombre = NOMBRE_PROYECTO[proyecto];
+  if (/^(?:clonar repositorio|actualizar rama base)$/.test(step)) {
+    return error.reason === "timeout"
+      ? `GitLab tardó demasiado en entregar el código de ${nombre}. Inténtalo de nuevo en unos minutos.`
+      : `No se pudo descargar el código de ${nombre} desde GitLab para preparar la propuesta. Revisa que el repositorio exista y que el token de GitLab tenga acceso, o avisa al administrador.`;
+  }
+  if (step === "publicar rama de revisión") {
+    return `La corrección de ${nombre} se preparó, pero no se pudo subir la rama a GitLab. Avisa al administrador.`;
+  }
+  return `No se pudo preparar la propuesta de ${nombre} (falló el paso «${step}»). Inténtalo de nuevo o avisa al administrador.`;
+}
+
 /** PHP para validar sintaxis: EXA_<PROYECTO>_PHP_BIN, PHP_BIN o el php del PATH. */
 function phpDe(proyecto: Project) {
   return process.env[`EXA_${proyecto.toUpperCase()}_PHP_BIN`]?.trim() || process.env.PHP_BIN?.trim() || "php";
@@ -314,10 +334,17 @@ async function createMergeRequest(proposal: Proposal, root: string, forge: Forge
     GIT_CONFIG_KEY_0: "http.https://gitlab.com/.extraHeader",
     GIT_CONFIG_VALUE_0: `Authorization: Basic ${Buffer.from(`oauth2:${token}`).toString("base64")}`,
   };
-  const git = (args: string[], step: string, cwd = dir, remote = false) => run("git", [
-    "-c", `core.hooksPath=${join(dir, "hooks-desactivados")}`, "-c", "core.fsmonitor=false",
-    "-c", "http.followRedirects=false", ...args,
-  ], { cwd, env: remote ? auth : env, label: `Git (${step})`, timeout: DEFAULT_TIMEOUT });
+  const git = async (args: string[], step: string, cwd = dir, remote = false) => {
+    try {
+      return await run("git", [
+        "-c", `core.hooksPath=${join(dir, "hooks-desactivados")}`, "-c", "core.fsmonitor=false",
+        "-c", "http.followRedirects=false", ...args,
+      ], { cwd, env: remote ? auth : env, label: `Git (${step})`, timeout: DEFAULT_TIMEOUT });
+    } catch (error) {
+      if (error instanceof ProcessError) throw new ProposalError(mensajeGit(proyecto, step, error));
+      throw error;
+    }
+  };
   const bare = (args: string[], step: string, remote = false) => git(["--git-dir", base, ...args], step, root, remote);
   let worktreeAttempted = false;
   try {
