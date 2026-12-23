@@ -76,7 +76,7 @@ const DialogContent = React.forwardRef<
         onOpenAutoFocus?.(event);
       }}
       className={cn(
-        "dialog-sheet fixed z-50 grid min-w-0 gap-4 overflow-y-auto border border-border bg-background shadow-2xl outline-none duration-200",
+        "dialog-sheet fixed z-50 grid min-w-0 grid-cols-[minmax(0,1fr)] gap-4 overflow-x-hidden overflow-y-auto border border-border bg-background shadow-2xl outline-none duration-200",
         "w-full max-w-lg p-4 sm:p-6",
         "data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0",
         "max-sm:inset-x-0 max-sm:bottom-0 max-sm:top-auto max-sm:h-auto max-sm:max-h-[100dvh] max-sm:max-w-none max-sm:translate-x-0 max-sm:translate-y-0 max-sm:rounded-b-none max-sm:rounded-t-2xl",
