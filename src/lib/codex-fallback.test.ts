@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import childProcess, { type SpawnOptions } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -218,7 +218,7 @@ it("ATI (Next.js) abre un Merge Request en GitLab sin php -l y avisa que no hubo
     if (bin === "claude-falso") {
       const script = 'const fs = require("node:fs"); fs.writeFileSync("prompt.txt", fs.readFileSync(0)); fs.writeFileSync("ruta.ts", "export {}"); process.stdout.write("Arreglo @alguien");';
       const child = spawn(process.execPath, ["-e", script], options);
-      child.on("exit", () => { prompt = require("node:fs").readFileSync(join(String(options.cwd), "prompt.txt"), "utf8"); });
+      child.on("exit", () => { prompt = readFileSync(join(String(options.cwd), "prompt.txt"), "utf8"); });
       return child;
     }
     const command = ["clone", "fetch", "push", "rev-parse", "status", "diff", "commit", "worktree", "branch", "add"]
