@@ -2,12 +2,19 @@ import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync, unlinkSync, rmdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { it } from "node:test";
+import { it, type TestContext } from "node:test";
 import { NextRequest } from "next/server";
 import { middleware } from "@/middleware";
 import { getPrisma } from "@/lib/db";
 import { tasksDbDis } from "@/lib/empresa";
-import { parseErrorLogText } from "@/lib/incidencias";
+import {
+  normalizarRutaNode,
+  parseErrorLogText,
+  proyectosActivos,
+  repositorioDeProyecto,
+  resolveErrorLogPaths,
+  resolveIncProyecto,
+} from "@/lib/incidencias";
 import { createSessionToken, SESSION_COOKIE } from "@/lib/auth/session";
 import { loadRolePermissions } from "@/lib/auth/role-permissions-db";
 import { effectiveRolePermissions, type RolePermissions } from "@/lib/auth/role-permissions";
@@ -37,6 +44,16 @@ function request(path: string, token?: string, body?: Record<string, unknown>) {
     method: body ? "POST" : "GET",
     headers: token ? { cookie: `${SESSION_COOKIE}=${token}` } : undefined,
     body: body ? JSON.stringify(body) : undefined,
+  });
+}
+
+function conProyectosInactivos(t: TestContext, valor: string | undefined) {
+  const previo = process.env.INC_PROYECTOS_INACTIVOS;
+  if (valor === undefined) delete process.env.INC_PROYECTOS_INACTIVOS;
+  else process.env.INC_PROYECTOS_INACTIVOS = valor;
+  t.after(() => {
+    if (previo === undefined) delete process.env.INC_PROYECTOS_INACTIVOS;
+    else process.env.INC_PROYECTOS_INACTIVOS = previo;
   });
 }
 
@@ -85,6 +102,8 @@ it("guarda, audita y restablece los permisos y aplica sus cambios a la bandeja t
   });
   writeFileSync(log, "[08-Dec-2026 12:00:00] PHP Warning: Aviso de prueba in ejemplo.php on line 10\n");
   process.env.EXA_ERROR_LOG = log;
+  // Estas pruebas usan Ofsercont como proyecto de ejemplo: se habilita mientras duran.
+  conProyectosInactivos(t, "");
 
   const prisma = getPrisma(tasksDbDis());
   const stored = new Map<string, number>();
@@ -267,7 +286,8 @@ it("guarda, audita y restablece los permisos y aplica sus cambios a la bandeja t
   assert.deepEqual(audit.slice(0, 2).map((entry) => entry[7]), ["incidencias.ver", "incidencias.gestionar"]);
 });
 
-it("solo admite ocurrencias posteriores al corte del proyecto, según la hora de cada origen", () => {
+it("solo admite ocurrencias posteriores al corte del proyecto, según la hora de cada origen", (t) => {
+  conProyectosInactivos(t, "");
   const corte = { ofsercont: new Date("2026-12-21T20:42:50.500Z") };
   const aviso = "PHP Warning: Ejemplo in /ofsercont/app.php on line 10";
   const text = [
@@ -317,4 +337,101 @@ it("agrupa excepciones Monolog multilínea por fallo y atribuye solo su contexto
   );
   assert.equal(legacy.empresas.size, 0);
   assert.equal(legacy.registrosSinEmpresa, 1);
+});
+
+it("oculta Ofsercont por defecto sin afectar al ERP, y se puede volver a habilitar", async (t) => {
+  conProyectosInactivos(t, undefined);
+  assert.deepEqual(proyectosActivos().map((p) => p.id), ["relavera", "erp", "despacho", "gestion", "ati"]);
+  const aviso = "[21-Dec-2026 10:00:00] PHP Warning: Ejemplo in /ofsercont/app.php on line 10";
+  assert.equal(parseErrorLogText(aviso, "exa-ofsercont-error.log").length, 0);
+  // El ERP corre la rama server_php8 de exa-ofsercont: su log no se oculta.
+  const erp = parseErrorLogText("[21-Dec-2026 10:00:00] PHP Warning: Ejemplo in /var/www/vhosts/erp.exacontable.com/httpdocs/ofsercont.php on line 3",
+    "/srv/exa-remote/erp/exa-erp-exacontable-error.log");
+  assert.equal(erp.length, 1);
+  assert.equal(erp[0].proyecto, "erp");
+  assert.deepEqual(repositorioDeProyecto("erp"), { repo: "https://gitlab.com/exacontable/exa-ofsercont", startingRef: "server_php8" });
+
+  const previousLog = process.env.EXA_ERROR_LOG;
+  t.after(() => {
+    if (previousLog === undefined) delete process.env.EXA_ERROR_LOG;
+    else process.env.EXA_ERROR_LOG = previousLog;
+  });
+  process.env.EXA_ERROR_LOG = "/srv/exa-remote/ofsercont;/srv/exa-remote/relavera";
+  assert.deepEqual(resolveErrorLogPaths().filter((p) => p.includes("exa-remote")).map((p) => p.replace(/\\/g, "/").replace(/^[A-Z]:/i, "")),
+    ["/srv/exa-remote/relavera"]);
+
+  const operador = await session("developer", { "incidencias.ver": true, "incidencias.gestionar": true });
+  const res = await POST(request(api, operador, { action: "reiniciar", proyecto: "ofsercont" }));
+  assert.equal(res.status, 409);
+  assert.match((await res.json()).message, /Ofsercont está deshabilitado/);
+
+  process.env.INC_PROYECTOS_INACTIVOS = "";
+  assert.equal(parseErrorLogText(aviso, "exa-ofsercont-error.log").length, 1);
+  assert.ok(proyectosActivos().some((p) => p.id === "ofsercont"));
+});
+
+it("reconoce los logs de Gestión y Despacho aunque vivan bajo gestion.exacontable.com", () => {
+  const remoto = "/var/www/vhosts/gestion.exacontable.com/httpdocs/logs/exa-remote";
+  assert.equal(resolveIncProyecto(`${remoto}/relavera/exa-relavera-error.log`), "relavera");
+  assert.equal(resolveIncProyecto(`${remoto}/despacho/node3011.log`), "despacho");
+  assert.equal(resolveIncProyecto("/var/www/vhosts/gestion.exacontable.com/logs/node3010.log"), "gestion");
+  assert.equal(resolveIncProyecto("node3010.log", "Error conectando a relavera"), "gestion");
+  assert.equal(resolveIncProyecto(`${remoto}/ati/exa-ati.log`), "ati");
+  assert.deepEqual(repositorioDeProyecto("ati"), { repo: "https://github.com/AngelvisYanez/Exa-ati", startingRef: "main" });
+  assert.equal(normalizarRutaNode("/var/www/vhosts/despacho.exacontable.com/httpdocs/.next-deploy-50db8006ad70-5yR5FwK7/server/app/api/monitoreo/route.js"),
+    ".next/server/app/api/monitoreo/route.js");
+});
+
+it("lee la salida fechada de Node, descarta el ruido y agrupa el mismo error entre builds", () => {
+  const corte = { gestion: new Date("2026-12-23T18:00:00Z") };
+  const pila = (hash: string) => [
+    "    at async q (/var/www/vhosts/gestion.exacontable.com/httpdocs/node_modules/next/dist/server/x.js:1:2)",
+    `    at U (/var/www/vhosts/gestion.exacontable.com/httpdocs/.next-deploy-${hash}/server/app/api/monitoreo/route.js:88:3799)`,
+  ].join("\n");
+  const text = [
+    "prisma:error sin fecha anterior a la marca",
+    "2026-12-23T17:59:59Z Error: anterior al corte",
+    "2026-12-23T18:01:00Z (node:7868) [DEP0169] DeprecationWarning: `url.parse()` behavior is not standardized",
+    "(Use `node --trace-deprecation ...` to show where the warning was created)",
+    "2026-12-23T18:01:01Z prisma:error ",
+    "Invalid `prisma.$executeRawUnsafe()` invocation:",
+    "",
+    "",
+    "Raw query failed. Code: `1060`. Message: `Duplicate column name 'erp'`",
+    `2026-12-23T18:02:00Z Error: connect ECONNREFUSED 10.0.0.5:3306\n${pila("50db8006ad70-5yR5FwK7")}`,
+    `2026-12-23T18:05:00.123Z Error: connect ECONNREFUSED 10.0.0.9:3306\n${pila("9a8b7c6d5e4f-AbCdEf12")}`,
+    "2026-12-23T18:06:00Z reunion GET Error [PrismaClientKnownRequestError]: ",
+    "Invalid `prisma.reunion.findMany()` invocation:",
+    "",
+    "Raw query failed. Code: `1146`. Message: `Table 'exa.reuniones' doesn't exist`",
+    "2026-12-23T18:07:00Z GET /api/tareas 200 en 35 ms",
+  ].join("\n");
+  const entradas = parseErrorLogText(text, "/var/www/vhosts/gestion.exacontable.com/logs/node3010.log", corte);
+  assert.equal(entradas.length, 2);
+  const [conexion, prisma] = entradas;
+  assert.equal(conexion.proyecto, "gestion");
+  assert.equal(conexion.ocurrencias, 2);
+  assert.equal(conexion.archivo, ".next/server/app/api/monitoreo/route.js");
+  assert.equal(conexion.linea, null);
+  assert.equal(conexion.cuando.toISOString(), "2026-12-23T18:05:00.123Z");
+  assert.doesNotMatch(conexion.mensaje, /next-deploy/);
+  assert.equal(conexion.fuente, "node3010.log");
+  assert.equal(prisma.titulo, "reunion GET Error [PrismaClientKnownRequestError]: Table 'exa.reuniones' doesn't exist");
+  assert.equal(prisma.empresas.size, 0);
+  // Sin corte (primera vez) también exige fecha: las líneas antiguas sin marca no se importan.
+  assert.equal(parseErrorLogText("Error: sin fecha\n    at x (/a.js:1:1)", "node3011.log").length, 0);
+  assert.equal(parseErrorLogText("2026-12-23T18:02:00Z [agentPg ERROR] Error: Cédula o contraseña incorrectas.", "node3011.log").length, 0);
+});
+
+it("separa el mismo error en rutas distintas y prefiere la ruta al chunk compartido", () => {
+  const error = (ruta: string, chunk: string) => [
+    "2026-12-23T18:10:00Z TypeError: Cannot read properties of null (reading 'id')",
+    `    at a (/srv/httpdocs/.next/server/chunks/${chunk}.js:1:200)`,
+    `    at b (/srv/httpdocs/.next/server/app/api/${ruta}/route.js:1:300)`,
+  ].join("\n");
+  const entradas = parseErrorLogText([error("tareas", "8948"), error("monitoreo", "8948"), error("tareas", "1234")].join("\n"), "node3011.log");
+  assert.deepEqual(entradas.map((e) => [e.archivo, e.ocurrencias]), [
+    [".next/server/app/api/tareas/route.js", 2],
+    [".next/server/app/api/monitoreo/route.js", 1],
+  ]);
 });

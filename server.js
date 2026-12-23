@@ -3,6 +3,8 @@
  * Archivo de inicio: server.js
  * El túnel 3307 solo existe en la PC de desarrollo.
  */
+// Fecha al inicio de cada línea del log (la usa Incidencias). LOG_TIMESTAMPS=0 lo desactiva.
+if (process.env.LOG_TIMESTAMPS !== "0") require("./scripts/log-timestamps.cjs");
 const http = require("http");
 const { parse } = require("url");
 const next = require("next");

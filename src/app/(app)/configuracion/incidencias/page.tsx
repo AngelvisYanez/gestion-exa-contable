@@ -87,10 +87,10 @@ const etiquetasEvento: Record<string, string> = {
   codex: "Solicitud a ChatGPT (Codex)",
   gemini_propuesta: "Corrección sugerida por Gemini (texto)",
   gemini_error: "Error de Gemini al proponer",
-  codex_mr: "Merge Request creado por ChatGPT (Codex)",
+  codex_mr: "Propuesta (MR/PR) creada por ChatGPT (Codex)",
   codex_error: "Error de ChatGPT (Codex)",
   claude: "Solicitud a Claude",
-  claude_mr: "Merge Request creado por Claude",
+  claude_mr: "Propuesta (MR/PR) creada por Claude",
   claude_error: "Error de Claude",
   mr: "MR registrado manualmente",
   despliegue: "Despliegue registrado manualmente",
@@ -159,7 +159,31 @@ function proyectoTone(proyecto: string | null | undefined) {
   if (proyecto === "relavera") return "secondary" as const;
   if (proyecto === "ofsercont") return "info" as const;
   if (proyecto === "erp") return "default" as const;
+  if (proyecto === "despacho") return "warning" as const;
+  if (proyecto === "gestion") return "success" as const;
+  if (proyecto === "ati") return "info" as const;
   return "muted" as const;
+}
+
+type ProyectoOpcion = { id: string; label: string };
+// Respaldo hasta que responda el servidor, que decide qué proyectos están activos.
+const PROYECTOS_POR_DEFECTO: ProyectoOpcion[] = [
+  { id: "relavera", label: "EXA Relavera" },
+  { id: "erp", label: "ERP Exa Contable" },
+  { id: "despacho", label: "Despacho EXA" },
+  { id: "gestion", label: "Gestión EXA" },
+  { id: "ati", label: "ATI EXA" },
+];
+
+/** Gestión y ATI publican sus propuestas en GitHub; el resto de proyectos, en GitLab. */
+function destinoPropuesta(proyecto: string | null | undefined) {
+  return proyecto === "gestion" || proyecto === "ati" ? "un Pull Request en GitHub" : "un Merge Request en GitLab";
+}
+
+function etiquetaEnlacePropuesta(url: string) {
+  if (url.startsWith("https://gitlab.com/")) return "Abrir Merge Request en GitLab";
+  if (url.startsWith("https://github.com/")) return "Abrir Pull Request en GitHub";
+  return "Abrir propuesta en Cursor";
 }
 
 type DetalleTab = "resumen" | "log" | "ia" | "historial";
@@ -246,6 +270,7 @@ export default function IncidenciasPage() {
   const [asignables, setAsignables] = useState<Asignable[]>([]);
   const [kpis, setKpis] = useState<Kpis | null>(null);
   const [logFiles, setLogFiles] = useState<LogFile[]>([]);
+  const [proyectos, setProyectos] = useState<ProyectoOpcion[]>(PROYECTOS_POR_DEFECTO);
   const [logConfigured, setLogConfigured] = useState(true);
   const [reinicioOpen, setReinicioOpen] = useState(false);
   const [proyectoReinicio, setProyectoReinicio] = useState("");
@@ -371,6 +396,7 @@ export default function IncidenciasPage() {
       setAsignables(j.asignables || []);
       setKpis(j.kpis || null);
       setLogFiles(j.logFiles || []);
+      if (Array.isArray(j.proyectos) && j.proyectos.length) setProyectos(j.proyectos);
       setLogConfigured(!!j.logConfigured);
     } catch (e) {
       if (peticion !== peticionBandeja.current) return;
@@ -609,7 +635,7 @@ export default function IncidenciasPage() {
               No se encontro el log de errores EXA. Configura{" "}
               <code className="rounded bg-black/10 px-1">EXA_ERROR_LOG</code> en{" "}
               <code className="rounded bg-black/10 px-1">.env</code> a las carpetas
-              sincronizadas de ofsercont/relavera (o un{" "}
+              sincronizadas de Relavera y el ERP (o un{" "}
               <code className="rounded bg-black/10 px-1">exa-*.log</code>).
               {logFiles[0] ? ` Probado: ${logFiles[0].path}` : ""}
             </Alert>
@@ -671,9 +697,7 @@ export default function IncidenciasPage() {
             className="h-9 min-h-0 w-full py-0 text-sm"
           >
             <option value="todos">Todos los proyectos</option>
-            <option value="ofsercont">EXA Ofsercont</option>
-            <option value="relavera">EXA Relavera</option>
-            <option value="erp">ERP Exa Contable</option>
+            {proyectos.map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}
           </Select>
           <label className="flex w-full items-center gap-2 text-xs text-muted-foreground sm:w-auto">
             Desde
@@ -981,9 +1005,7 @@ export default function IncidenciasPage() {
             <Label htmlFor="proyecto-reinicio">Proyecto</Label>
             <Select id="proyecto-reinicio" value={proyectoReinicio} onChange={(e) => setProyectoReinicio(e.target.value)} disabled={reiniciando}>
               <option value="">Selecciona un proyecto</option>
-              <option value="ofsercont">EXA Ofsercont</option>
-              <option value="relavera">EXA Relavera</option>
-              <option value="erp">ERP Exa Contable</option>
+              {proyectos.map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}
             </Select>
           </div>
           {reinicioError && <Alert variant="destructive">{reinicioError}</Alert>}
@@ -1245,7 +1267,7 @@ export default function IncidenciasPage() {
                           <a href={detail.Inc_Cursor_Url} target="_blank" rel="noopener noreferrer"
                             className="inline-flex items-center gap-1.5 break-all text-sm font-semibold text-blue-700 underline">
                             <ExternalLink className="size-4 shrink-0" />
-                            {detail.Inc_Cursor_Url.startsWith("https://gitlab.com/") ? "Abrir Merge Request en GitLab" : "Abrir propuesta en Cursor"}
+                            {etiquetaEnlacePropuesta(detail.Inc_Cursor_Url)}
                           </a>
                         ) : (
                           <>
@@ -1285,8 +1307,8 @@ export default function IncidenciasPage() {
                                 {iaPropuesta === "cursor"
                                   ? "Cursor abrirá un agente que propone la corrección en una rama nueva."
                                   : iaPropuesta === "codex" || iaPropuesta === "claude"
-                                    ? `${iaPropuesta === "claude" ? "Claude" : "ChatGPT (Codex)"} creará una rama y un Merge Request en GitLab.`
-                                    : "Se intentará con Cursor. Si no está disponible, ChatGPT (Codex) creará una rama y un Merge Request en GitLab."}
+                                    ? `${iaPropuesta === "claude" ? "Claude" : "ChatGPT (Codex)"} creará una rama y ${destinoPropuesta(detail.Inc_Proyecto)}.`
+                                    : `Se intentará con Cursor. Si no está disponible, ChatGPT (Codex) creará una rama y ${destinoPropuesta(detail.Inc_Proyecto)}.`}
                                 {" "}Pulsa «Autorizar propuesta» para continuar.
                               </p>
                             )}

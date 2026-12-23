@@ -202,6 +202,67 @@ for (const agente of ["codex", "claude"] as const) it(`reserva y publica en segu
   assert.deepEqual(commands.slice(-3), ["worktree remove", "worktree prune", "branch"]);
 });
 
+it("Gestión publica un Pull Request en GitHub sin push options ni php -l", { timeout: 20_000 }, async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "codex-test-repos-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  setEnv(t, "CODEX_REPOS_DIR", root);
+  setEnv(t, "CLAUDE_BIN", "claude-falso");
+  setEnv(t, "CLAUDE_ENABLED", "true");
+  setEnv(t, "GITHUB_TOKEN", "token-github-ficticio");
+  setEnv(t, "CODEX_TIMEOUT_MS", "120000");
+  let branch = "";
+  let push: string[] = [];
+  t.mock.method(childProcess, "spawn", (bin: string, args: string[], options: SpawnOptions) => {
+    assert.doesNotMatch(args.join(" "), /token-github-ficticio/);
+    assert.equal(options.env?.GITHUB_TOKEN, undefined);
+    assert.notEqual(bin, "php");
+    if (bin === "claude-falso") {
+      const script = 'const fs = require("node:fs"); fs.readFileSync(0); fs.writeFileSync("ruta.ts", "export {}"); process.stdout.write("Arreglo @alguien");';
+      return spawn(process.execPath, ["-e", script], options);
+    }
+    const command = ["clone", "fetch", "push", "rev-parse", "status", "diff", "commit", "worktree", "branch", "add"]
+      .find((name) => args.includes(name));
+    if (["clone", "fetch", "push"].includes(command || "")) {
+      assert.equal(options.env?.GIT_CONFIG_KEY_0, "http.https://github.com/.extraHeader");
+      assert.equal(String(options.env?.GIT_CONFIG_VALUE_0),
+        `Authorization: Basic ${Buffer.from("x-access-token:token-github-ficticio").toString("base64")}`);
+    }
+    if (command === "push") push = args;
+    let script = "";
+    if (command === "clone") script = "require('node:fs').mkdirSync(process.argv[1]);";
+    if (command === "worktree" && args.includes("-b")) {
+      branch = args[args.indexOf("-b") + 1];
+      script = `require('node:fs').mkdirSync(${JSON.stringify(args.at(-2))});`;
+    }
+    if (command === "rev-parse") script = "console.log('revision-base')";
+    if (command === "branch" && args.includes("--show-current")) script = `console.log(${JSON.stringify(branch)})`;
+    if (command === "status") script = "console.log(' M ruta.ts')";
+    if (command === "diff") script = "process.stdout.write('ruta.ts\\0')";
+    return spawn(process.execPath, ["-e", script, "--", args.at(-1) || ""], options);
+  });
+  const url = "https://github.com/AngelvisYanez/gestion-exa-contable/pull/7";
+  t.mock.method(globalThis, "fetch", async (endpoint: string, options: RequestInit) => {
+    assert.equal(endpoint, "https://api.github.com/repos/AngelvisYanez/gestion-exa-contable/pulls");
+    assert.equal((options.headers as Record<string, string>).Authorization, "Bearer token-github-ficticio");
+    const body = JSON.parse(String(options.body));
+    assert.equal(body.head, branch);
+    assert.equal(body.base, "main");
+    assert.doesNotMatch(body.body, /@alguien/);
+    assert.match(body.body, /No se ejecutaron compilación ni pruebas/);
+    return Response.json({ html_url: url });
+  });
+  const completed = Promise.withResolvers<string>();
+  await proponerCorreccionCodex({
+    proyecto: "gestion", repo: "https://github.com/AngelvisYanez/gestion-exa-contable", startingRef: "main",
+    incCod: 51, evidencia: "log",
+    reservar: async () => {},
+    completar: async (link) => completed.resolve(link),
+    fallar: async (reason) => completed.reject(new Error(reason)),
+  }, "claude");
+  assert.equal(await completed.promise, url);
+  assert.ok(push.length && !push.includes("-o"));
+});
+
 it("redacta valores conocidos y credenciales del log", (t) => {
   setEnv(t, "EXA_GITLAB_TOKEN", "valor-ficticio");
   assert.equal(

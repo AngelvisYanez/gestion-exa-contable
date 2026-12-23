@@ -12,7 +12,10 @@ import {
   registrarHitoIncidencia,
   proponerCorreccionCursor,
   crearTareaDesdeIncidencia,
+  esIncProyecto,
   listIncidencias,
+  ProyectoInactivoError,
+  verificarProyectoActivo,
   reiniciarIncidencias,
   resolverIncidenciaConSolucion,
   updateIncidenciaEstado,
@@ -82,11 +85,15 @@ export async function POST(req: NextRequest) {
 
     if (action === "reiniciar") {
       const proyecto = body.proyecto;
-      if (proyecto !== "ofsercont" && proyecto !== "relavera" && proyecto !== "erp") {
+      if (!esIncProyecto(proyecto)) {
         return NextResponse.json({ success: false, message: "Selecciona un proyecto para reiniciar." }, { status: 400 });
       }
       return NextResponse.json({ success: true, ...(await reiniciarIncidencias(db, proyecto)) });
     }
+
+    // Ningún cambio sobre incidencias de un proyecto deshabilitado (p. ej. Ofsercont).
+    const incAccion = Number(body.Inc_Cod);
+    if (Number.isSafeInteger(incAccion) && incAccion > 0) await verificarProyectoActivo(db, incAccion);
 
     if (action === "registrar_hito") {
       if (!hasRolePermission(session, "tareas.crear")) {
@@ -205,7 +212,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ success: false, message: "Accion desconocida" }, { status: 400 });
   } catch (err) {
     const mensaje = err instanceof Error ? err.message : "Error";
-    const status = err instanceof GeminiGenerationError ? err.status : 500;
+    const status = err instanceof GeminiGenerationError ? err.status : err instanceof ProyectoInactivoError ? 409 : 500;
     return NextResponse.json({ success: false, message: mensaje }, { status });
   }
 }
