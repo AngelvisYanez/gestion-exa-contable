@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  ArrowRight,
   AlertTriangle,
   Check,
   CheckCircle2,
@@ -87,10 +88,10 @@ const etiquetasEvento: Record<string, string> = {
   codex: "Solicitud a ChatGPT (Codex)",
   gemini_propuesta: "Corrección sugerida por Gemini (texto)",
   gemini_error: "Error de Gemini al proponer",
-  codex_mr: "Propuesta (MR/PR) creada por ChatGPT (Codex)",
+  codex_mr: "Merge Request creado por ChatGPT (Codex)",
   codex_error: "Error de ChatGPT (Codex)",
   claude: "Solicitud a Claude",
-  claude_mr: "Propuesta (MR/PR) creada por Claude",
+  claude_mr: "Merge Request creado por Claude",
   claude_error: "Error de Claude",
   mr: "MR registrado manualmente",
   despliegue: "Despliegue registrado manualmente",
@@ -175,15 +176,8 @@ const PROYECTOS_POR_DEFECTO: ProyectoOpcion[] = [
   { id: "ati", label: "ATI EXA" },
 ];
 
-/** Gestión y ATI publican sus propuestas en GitHub; el resto de proyectos, en GitLab. */
-function destinoPropuesta(proyecto: string | null | undefined) {
-  return proyecto === "gestion" || proyecto === "ati" ? "un Pull Request en GitHub" : "un Merge Request en GitLab";
-}
-
 function etiquetaEnlacePropuesta(url: string) {
-  if (url.startsWith("https://gitlab.com/")) return "Abrir Merge Request en GitLab";
-  if (url.startsWith("https://github.com/")) return "Abrir Pull Request en GitHub";
-  return "Abrir propuesta en Cursor";
+  return url.startsWith("https://gitlab.com/") ? "Abrir Merge Request en GitLab" : "Abrir propuesta en Cursor";
 }
 
 type DetalleTab = "resumen" | "log" | "ia" | "historial";
@@ -278,6 +272,7 @@ export default function IncidenciasPage() {
   const [reinicioError, setReinicioError] = useState("");
   const [reinicioOk, setReinicioOk] = useState("");
   const peticionBandeja = useRef(0);
+  const seccionPropuesta = useRef<HTMLElement>(null);
   const [filtroEstado, setFiltroEstado] = useState("todos");
   const [filtroNivel, setFiltroNivel] = useState("todos");
   const [filtroProyecto, setFiltroProyecto] = useState("todos");
@@ -1247,15 +1242,38 @@ export default function IncidenciasPage() {
                             tono="blue"
                           />
                         )}
+                        {analisis && canCreateTask && detail.Inc_Proyecto && !detail.Inc_Cursor_Url && (
+                          <div className="flex flex-col gap-2 rounded-lg bg-muted/40 p-2 sm:flex-row sm:items-center sm:justify-between">
+                            <p className="text-xs text-muted-foreground">
+                              La propuesta usará este análisis como guía y quedará en un Merge Request para revisión. Nada se aplica en producción sin aprobación.
+                            </p>
+                            <Button
+                              type="button"
+                              size="sm"
+                              className="shrink-0"
+                              onClick={() => {
+                                // Misma IA que analizó, si también sabe editar el repositorio.
+                                if (analisis.proveedor === "claude" || analisis.proveedor === "codex") setIaPropuesta(analisis.proveedor);
+                                setCursorError("");
+                                setCursorConfirm(true);
+                                seccionPropuesta.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+                              }}
+                            >
+                              Proponer corrección con este análisis
+                              <ArrowRight className="size-4" />
+                            </Button>
+                          </div>
+                        )}
                       </section>
                     )}
 
                     {canCreateTask && detail.Inc_Cod && (
-                      <section className="space-y-3 rounded-xl border border-border p-3 sm:p-4">
+                      <section ref={seccionPropuesta} className="scroll-mt-4 space-y-3 rounded-xl border border-border p-3 sm:p-4">
                         <div>
                           <h3 className="text-sm font-semibold">Proponer corrección</h3>
                           <p className="text-xs text-muted-foreground">
                             Cursor, ChatGPT y Claude crean una rama para revisión humana. Gemini solo sugiere el cambio en texto.
+                            Si ya analizaste la incidencia, el análisis se envía como guía.
                             La aplicación nunca fusiona ni despliega la propuesta.
                           </p>
                         </div>
@@ -1307,8 +1325,8 @@ export default function IncidenciasPage() {
                                 {iaPropuesta === "cursor"
                                   ? "Cursor abrirá un agente que propone la corrección en una rama nueva."
                                   : iaPropuesta === "codex" || iaPropuesta === "claude"
-                                    ? `${iaPropuesta === "claude" ? "Claude" : "ChatGPT (Codex)"} creará una rama y ${destinoPropuesta(detail.Inc_Proyecto)}.`
-                                    : `Se intentará con Cursor. Si no está disponible, ChatGPT (Codex) creará una rama y ${destinoPropuesta(detail.Inc_Proyecto)}.`}
+                                    ? `${iaPropuesta === "claude" ? "Claude" : "ChatGPT (Codex)"} creará una rama y un Merge Request en GitLab.`
+                                    : `Se intentará con Cursor. Si no está disponible, ChatGPT (Codex) creará una rama y un Merge Request en GitLab.`}
                                 {" "}Pulsa «Autorizar propuesta» para continuar.
                               </p>
                             )}

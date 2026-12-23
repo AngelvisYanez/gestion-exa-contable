@@ -17,7 +17,7 @@ const AGENTE_POR_LABEL: Record<string, { nombre: string; cuenta: string; login: 
 };
 const DEFAULT_TIMEOUT = 120_000;
 const SECRET_ENV = [
-  "GITLAB_TOKEN", "EXA_GITLAB_TOKEN", "GITHUB_TOKEN", "EXA_GITHUB_TOKEN", "CURSOR_API_KEY", "GEMINI_API_KEY",
+  "GITLAB_TOKEN", "EXA_GITLAB_TOKEN", "CURSOR_API_KEY", "GEMINI_API_KEY",
   "GOOGLE_API_KEY", "BRIEF_LLM_API_KEY", "DATABASE_URL", "OPENAI_API_KEY", "CODEX_API_KEY",
   "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY",
 ];
@@ -275,30 +275,17 @@ async function resolveRepoDir(dir: string): Promise<string> {
   }
 }
 
-type Forge = {
-  tipo: "gitlab" | "github";
-  nombre: "GitLab" | "GitHub";
-  solicitud: "Merge Request" | "Pull Request";
-  project: string;
-  token: string | undefined;
-};
+type Forge = { nombre: "GitLab"; solicitud: "Merge Request"; project: string; token: string | undefined };
 
-/** Repositorio HTTPS de gitlab.com o github.com, y el token del servidor para publicarlo. */
+/** Repositorio HTTPS de gitlab.com y el token del servidor para publicarlo. */
 export function forgeDeRepo(repo: string): Forge {
-  const github = /^https:\/\/github\.com\//.test(repo);
-  const patron = github
-    ? /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/?$/
-    : /^https:\/\/gitlab\.com\/(?:[\w.-]+\/)+[\w.-]+\/?$/;
-  if (!patron.test(repo) || /\/\.{1,2}(?:\/|$)/.test(repo.slice(8))) {
-    throw new ProposalError("Configura un repositorio HTTPS de gitlab.com o github.com para la propuesta.");
+  if (!/^https:\/\/gitlab\.com\/(?:[\w.-]+\/)+[\w.-]+\/?$/.test(repo) || /\/\.{1,2}(?:\/|$)/.test(repo.slice(8))) {
+    throw new ProposalError("Configura un repositorio HTTPS de gitlab.com para la propuesta.");
   }
   const project = new URL(repo).pathname.slice(1).replace(/\/$/, "").replace(/\.git$/, "");
-  if (!project.includes("/")) throw new ProposalError("El repositorio no tiene un proyecto válido.");
-  return github
-    ? { tipo: "github", nombre: "GitHub", solicitud: "Pull Request", project,
-      token: process.env.GITHUB_TOKEN?.trim() || process.env.EXA_GITHUB_TOKEN?.trim() || undefined }
-    : { tipo: "gitlab", nombre: "GitLab", solicitud: "Merge Request", project,
-      token: process.env.GITLAB_TOKEN?.trim() || process.env.EXA_GITLAB_TOKEN?.trim() || undefined };
+  if (!project.includes("/")) throw new ProposalError("El repositorio de GitLab no tiene un proyecto válido.");
+  return { nombre: "GitLab", solicitud: "Merge Request", project,
+    token: process.env.GITLAB_TOKEN?.trim() || process.env.EXA_GITLAB_TOKEN?.trim() || undefined };
 }
 
 /** PHP para validar sintaxis: EXA_<PROYECTO>_PHP_BIN, PHP_BIN o el php del PATH. */
@@ -322,8 +309,8 @@ async function createMergeRequest(proposal: Proposal, root: string, forge: Forge
   const auth = {
     ...env,
     GIT_CONFIG_COUNT: "1",
-    GIT_CONFIG_KEY_0: `http.https://${forge.tipo}.com/.extraHeader`,
-    GIT_CONFIG_VALUE_0: `Authorization: Basic ${Buffer.from(`${forge.tipo === "github" ? "x-access-token" : "oauth2"}:${token}`).toString("base64")}`,
+    GIT_CONFIG_KEY_0: "http.https://gitlab.com/.extraHeader",
+    GIT_CONFIG_VALUE_0: `Authorization: Basic ${Buffer.from(`oauth2:${token}`).toString("base64")}`,
   };
   const git = (args: string[], step: string, cwd = dir, remote = false) => run("git", [
     "-c", `core.hooksPath=${join(dir, "hooks-desactivados")}`, "-c", "core.fsmonitor=false",
@@ -402,9 +389,8 @@ ${evidencia}`;
     }
     await git(["-c", "user.name=Gestión EXA", "-c", `user.email=gestion-${agente}@exacontable.com`, "-c",
       "commit.gpgSign=false", "commit", "-m", title], "crear commit", tree);
-    // GitHub no acepta push options; en GitLab ci.skip evita lanzar el pipeline de la rama.
-    await bare(["push", ...(forge.tipo === "gitlab" ? ["-o", "ci.skip"] : []), "origin",
-      `refs/heads/${branch}:refs/heads/${branch}`], "publicar rama de revisión", true);
+    // ci.skip evita lanzar el pipeline de la rama de revisión.
+    await bare(["push", "-o", "ci.skip", "origin", `refs/heads/${branch}:refs/heads/${branch}`], "publicar rama de revisión", true);
 
     const description = summary.slice(0, 4000) || `Corrección propuesta por ${nombre}.`;
     // El resumen es texto del modelo: se cita y se neutralizan menciones y quick actions.
@@ -412,36 +398,25 @@ ${evidencia}`;
       .split(/\r\n?|\n/).map((line) => `> ${line}`).join("\n")}\n\n${validacion}`;
     let response: Response;
     try {
-      response = forge.tipo === "github"
-        ? await fetch(`https://api.github.com/repos/${project}/pulls`, {
-          method: "POST", redirect: "error", signal: AbortSignal.timeout(30_000),
-          headers: {
-            Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json",
-            "X-GitHub-Api-Version": "2022-11-28", "Content-Type": "application/json", "User-Agent": "gestion-incidencias",
-          },
-          body: JSON.stringify({ title, head: branch, base: startingRef, body: cuerpo }),
-        })
-        : await fetch(`https://gitlab.com/api/v4/projects/${encodeURIComponent(project)}/merge_requests`, {
-          method: "POST", redirect: "error", signal: AbortSignal.timeout(30_000),
-          headers: { "PRIVATE-TOKEN": token, "Content-Type": "application/json" },
-          body: JSON.stringify({
-            source_branch: branch, target_branch: startingRef, title, description: cuerpo, remove_source_branch: true,
-          }),
-        });
+      response = await fetch(`https://gitlab.com/api/v4/projects/${encodeURIComponent(project)}/merge_requests`, {
+        method: "POST", redirect: "error", signal: AbortSignal.timeout(30_000),
+        headers: { "PRIVATE-TOKEN": token, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          source_branch: branch, target_branch: startingRef, title, description: cuerpo, remove_source_branch: true,
+        }),
+      });
     } catch {
-      throw new ProposalError(`La rama se publicó, pero no se pudo conectar con ${forge.nombre} para crear el ${solicitud}.`);
+      throw new ProposalError(`La rama se publicó, pero no se pudo conectar con GitLab para crear el ${solicitud}.`);
     }
     if (!response.ok) {
       void response.body?.cancel().catch(() => {});
-      throw new ProposalError(`La rama se publicó, pero ${forge.nombre} rechazó el ${solicitud} (HTTP ${response.status}).`);
+      throw new ProposalError(`La rama se publicó, pero GitLab rechazó el ${solicitud} (HTTP ${response.status}).`);
     }
-    const result = await response.json().catch(() => null) as { web_url?: unknown; html_url?: unknown } | null;
-    const url = forge.tipo === "github" ? result?.html_url : result?.web_url;
-    const prefix = forge.tipo === "github"
-      ? `https://github.com/${project}/pull/`
-      : `https://gitlab.com/${project}/-/merge_requests/`;
+    const result = await response.json().catch(() => null) as { web_url?: unknown } | null;
+    const url = result?.web_url;
+    const prefix = `https://gitlab.com/${project}/-/merge_requests/`;
     if (typeof url !== "string" || url.length > 500 || !url.startsWith(prefix) || !/^\d+$/.test(url.slice(prefix.length))) {
-      throw new ProposalError(`${forge.nombre} no devolvió un enlace válido al ${solicitud}.`);
+      throw new ProposalError(`GitLab no devolvió un enlace válido al ${solicitud}.`);
     }
     return { url, description };
   } finally {

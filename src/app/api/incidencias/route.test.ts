@@ -377,7 +377,9 @@ it("reconoce los logs de Gestión y Despacho aunque vivan bajo gestion.exacontab
   assert.equal(resolveIncProyecto("/var/www/vhosts/gestion.exacontable.com/logs/node3010.log"), "gestion");
   assert.equal(resolveIncProyecto("node3010.log", "Error conectando a relavera"), "gestion");
   assert.equal(resolveIncProyecto(`${remoto}/ati/exa-ati.log`), "ati");
-  assert.deepEqual(repositorioDeProyecto("ati"), { repo: "https://github.com/AngelvisYanez/Exa-ati", startingRef: "main" });
+  assert.deepEqual(repositorioDeProyecto("ati"), { repo: "https://gitlab.com/exacontable1/exa-ati", startingRef: "main" });
+  // Gestión no tiene repositorio en GitLab hasta que se configure EXA_GESTION_REPO.
+  assert.equal(repositorioDeProyecto("gestion").repo, "");
   assert.equal(normalizarRutaNode("/var/www/vhosts/despacho.exacontable.com/httpdocs/.next-deploy-50db8006ad70-5yR5FwK7/server/app/api/monitoreo/route.js"),
     ".next/server/app/api/monitoreo/route.js");
 });
