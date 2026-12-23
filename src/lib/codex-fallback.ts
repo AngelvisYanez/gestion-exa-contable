@@ -48,7 +48,7 @@ function codexTimeout(timeoutMs?: number) {
 class ProcessError extends Error {
   constructor(
     message: string,
-    readonly reason: "missing" | "timeout" | "login" | "exit" | "spawn" | "output",
+    readonly reason: "missing" | "timeout" | "login" | "quota" | "exit" | "spawn" | "output",
   ) {
     super(message);
   }
@@ -79,7 +79,9 @@ function run(bin: string, args: string[], options: {
       } catch { child.kill("SIGKILL"); }
     };
     const timer = setTimeout(() => stop(new ProcessError(
-      `Se agotó el tiempo de espera de ${options.label}.`, "timeout",
+      options.label === "Codex CLI"
+        ? "ChatGPT (Codex) tardó demasiado y se agotó el tiempo de espera."
+        : `Se agotó el tiempo de espera de ${options.label}.`, "timeout",
     )), options.timeout);
     child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
       if (failure) return;
@@ -92,15 +94,29 @@ function run(bin: string, args: string[], options: {
     child.stdin.on("error", () => { /* El proceso puede cerrar stdin antes de terminar. */ });
     child.on("error", (error: NodeJS.ErrnoException) => {
       failure ??= error.code === "ENOENT"
-        ? new ProcessError(`No se encontró el binario de ${options.label}.`, "missing")
+        ? new ProcessError(options.label === "Codex CLI"
+          ? "ChatGPT (Codex) no está instalado en el servidor."
+          : `No se encontró el binario de ${options.label}.`, "missing")
         : new ProcessError(`No se pudo ejecutar ${options.label}.`, "spawn");
     });
     child.on("close", (code) => {
       clearTimeout(timer);
       if (failure) return fail(failure);
       if (code === 0) return done(stdout);
-      if (options.label === "Codex CLI" && /not logged in|\blog[ -]?in\b/i.test(stderr)) {
-        return fail(new ProcessError("La sesión de Codex CLI no está autenticada. Ejecuta codex login en el servidor.", "login"));
+      if (options.label === "Codex CLI") {
+        if (/usage limit|rate limit|quota|too many requests|\b429\b|insufficient_quota/i.test(stderr)) {
+          return fail(new ProcessError(
+            "La cuenta de ChatGPT alcanzó su límite de uso. Espera a que se renueve el cupo o usa otra IA.", "quota",
+          ));
+        }
+        if (/not logged in|\blog[ -]?in\b|unauthorized|\b401\b/i.test(stderr)) {
+          return fail(new ProcessError(
+            "ChatGPT (Codex) no tiene la sesión iniciada en el servidor. Un administrador debe ejecutar codex login.", "login",
+          ));
+        }
+        return fail(new ProcessError(
+          `ChatGPT (Codex) no pudo responder (código ${code ?? "desconocido"}). Inténtalo de nuevo o usa otra IA.`, "exit",
+        ));
       }
       fail(new ProcessError(`${options.label} terminó con código ${code ?? "desconocido"}.`, "exit"));
     });
@@ -239,7 +255,7 @@ No hagas commit ni push. Si modificas archivos PHP, ejecuta php -l sobre ellos. 
 ${evidencia}`, "workspace-write");
 
     if (!(await git(["status", "--porcelain"], "comprobar cambios", tree)).trim()) {
-      throw new ProposalError("Codex no propuso cambios.");
+      throw new ProposalError("ChatGPT (Codex) revisó el código pero no propuso cambios. Revisa la incidencia manualmente.");
     }
     if ((await git(["rev-parse", "HEAD"], "verificar revisión", tree)).trim() !== revision ||
         (await git(["branch", "--show-current"], "verificar rama", tree)).trim() !== branch) {
@@ -247,7 +263,7 @@ ${evidencia}`, "workspace-write");
     }
     await git(["add", "-A"], "preparar cambios", tree);
     const changed = (await git(["diff", "--cached", "--name-only", "-z"], "listar archivos modificados", tree)).split("\0").filter(Boolean);
-    if (!changed.length) throw new ProposalError("Codex no propuso cambios.");
+    if (!changed.length) throw new ProposalError("ChatGPT (Codex) revisó el código pero no propuso cambios. Revisa la incidencia manualmente.");
     if (changed.some((file) => /(?:^|\/)(?:\.env(?:\.|$)|\.gitlab-ci\.yml$|\.gitlab\/|\.github\/)/i.test(file))) {
       throw new ProposalError("La propuesta de Codex modifica archivos de entorno o de CI.");
     }

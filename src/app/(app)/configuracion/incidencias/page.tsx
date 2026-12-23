@@ -76,6 +76,9 @@ const etiquetasEvento: Record<string, string> = {
   cursor: "Solicitud a Cursor",
   cursor_error: "Error de Cursor",
   cursor_fallback: "Cursor no disponible: delegado a ChatGPT (Codex)",
+  codex: "Solicitud a ChatGPT (Codex)",
+  gemini_propuesta: "Corrección sugerida por Gemini (texto)",
+  gemini_error: "Error de Gemini al proponer",
   codex_mr: "Merge Request creado por ChatGPT (Codex)",
   codex_error: "Error de ChatGPT (Codex)",
   mr: "MR registrado manualmente",
@@ -188,7 +191,10 @@ export default function IncidenciasPage() {
   const [hitoReferencia, setHitoReferencia] = useState("");
   const [hitoSaving, setHitoSaving] = useState(false);
   const [hitoError, setHitoError] = useState("");
-  const [analisis, setAnalisis] = useState<{ texto: string; proveedor: string } | null>(null);
+  const [analisis, setAnalisis] = useState<{ texto: string; proveedor: string; respaldo: boolean } | null>(null);
+  const [iaAnalisis, setIaAnalisis] = useState<"auto" | "gemini" | "codex">("auto");
+  const [iaPropuesta, setIaPropuesta] = useState<"auto" | "cursor" | "codex" | "gemini">("auto");
+  const [propuestaGemini, setPropuestaGemini] = useState<string | null>(null);
   const [analisisError, setAnalisisError] = useState("");
   const [analizando, setAnalizando] = useState(false);
   const [cursorConfirm, setCursorConfirm] = useState(false);
@@ -199,6 +205,7 @@ export default function IncidenciasPage() {
     setAnalisisError("");
     setCursorConfirm(false);
     setCursorError("");
+    setPropuestaGemini(null);
   }, [detail?.Inc_Cod]);
   const detalleCod = detail?.Inc_Cod;
   const propuestaEnCurso = detail?.Inc_Cursor_Url === "pending";
@@ -219,6 +226,11 @@ export default function IncidenciasPage() {
             ? { ...current, Inc_Cursor_Url: url } : current);
           if (propuestaEnCurso && url !== "pending") {
             setRows((current) => current.map((inc) => inc.Inc_Cod === detalleCod ? { ...inc, Inc_Cursor_Url: url } : inc));
+            // La propuesta termina en segundo plano: si no dejó enlace, mostrar el motivo registrado.
+            const ultimo = (data.eventos as IncidenciaEvento[] | undefined)?.[0];
+            if (!url && ultimo && (ultimo.Eve_Tipo === "codex_error" || ultimo.Eve_Tipo === "cursor_error")) {
+              setCursorError(`${ultimo.Eve_Tipo === "codex_error" ? "ChatGPT (Codex)" : "Cursor"} no pudo crear la propuesta: ${ultimo.Eve_Detalle || "motivo desconocido"}`);
+            }
             return;
           }
         }
@@ -423,11 +435,11 @@ export default function IncidenciasPage() {
       const res = await fetch("/api/incidencias", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "analizar", Ses_Dat_Dis: db, Inc_Cod: inc.Inc_Cod }),
+        body: JSON.stringify({ action: "analizar", Ses_Dat_Dis: db, Inc_Cod: inc.Inc_Cod, proveedor: iaAnalisis }),
       });
       const data = await res.json();
       if (!data.success) throw new Error(data.message || "No se pudo analizar la incidencia");
-      setAnalisis({ texto: data.analisis || "Sin respuesta de IA", proveedor: data.proveedor });
+      setAnalisis({ texto: data.analisis || "Sin respuesta de IA", proveedor: data.proveedor, respaldo: Boolean(data.respaldo) });
     } catch (e) {
       setAnalisisError(e instanceof Error ? e.message : "Error al analizar");
     } finally {
@@ -443,10 +455,15 @@ export default function IncidenciasPage() {
       const res = await fetch("/api/incidencias", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "cursor_proponer", Ses_Dat_Dis: db, Inc_Cod: inc.Inc_Cod }),
+        body: JSON.stringify({ action: "cursor_proponer", Ses_Dat_Dis: db, Inc_Cod: inc.Inc_Cod, proveedor: iaPropuesta }),
       });
       const data = await res.json();
       if (!data.success) throw new Error(data.message || "No se pudo iniciar la propuesta");
+      if (data.proveedor === "gemini") {
+        setPropuestaGemini(data.propuesta || "Gemini no devolvió texto.");
+        setCursorConfirm(false);
+        return;
+      }
       setDetail((current) => current?.Inc_Cod === inc.Inc_Cod ? { ...current, Inc_Cursor_Url: data.url } : current);
       setRows((current) => current.map((row) => row.Inc_Cod === inc.Inc_Cod ? { ...row, Inc_Cursor_Url: data.url } : row));
       setCursorConfirm(false);
@@ -1005,16 +1022,31 @@ export default function IncidenciasPage() {
               </pre>
               {analisisError && <Alert variant="destructive">{analisisError}</Alert>}
               {cursorError && <Alert variant="destructive">{cursorError}</Alert>}
-              {cursorConfirm && <p className="text-xs text-muted-foreground">Se intentará con Cursor. Si no está disponible, ChatGPT (Codex) creará una rama y un Merge Request en GitLab para revisión humana. La aplicación nunca fusiona ni despliega la propuesta automáticamente.</p>}
+              {cursorConfirm && <p className="text-xs text-muted-foreground">
+                {iaPropuesta === "cursor"
+                  ? "Cursor abrirá un agente que propone la corrección en una rama nueva."
+                  : iaPropuesta === "codex"
+                    ? "ChatGPT (Codex) creará una rama y un Merge Request en GitLab."
+                    : "Se intentará con Cursor. Si no está disponible, ChatGPT (Codex) creará una rama y un Merge Request en GitLab."}
+                {" "}La propuesta queda para revisión humana: la aplicación nunca la fusiona ni la despliega automáticamente.
+              </p>}
               {detail.Inc_Cursor_Url === "pending" && <p role="status" className="text-sm text-muted-foreground">Propuesta en curso...</p>}
               {detail.Inc_Cursor_Url && detail.Inc_Cursor_Url !== "pending" && (
                 <a href={detail.Inc_Cursor_Url} target="_blank" rel="noopener noreferrer" className="text-sm font-semibold text-blue-700 underline">
                   {detail.Inc_Cursor_Url.startsWith("https://gitlab.com/") ? "Abrir Merge Request en GitLab (ChatGPT/Codex)" : "Abrir propuesta en Cursor"}
                 </a>
               )}
+              {propuestaGemini && (
+                <div className="rounded-lg border border-violet-200 bg-violet-50/60 p-3">
+                  <p className="mb-1 text-xs font-semibold text-violet-900">Corrección sugerida por Gemini · aplícala a mano y revísala antes de desplegar</p>
+                  <pre className="max-h-[40vh] overflow-auto whitespace-pre-wrap break-words text-xs leading-relaxed text-violet-950">{propuestaGemini}</pre>
+                </div>
+              )}
               {analisis && (
                 <div className="rounded-lg border border-blue-200 bg-blue-50/60 p-3">
-                  <p className="mb-1 text-xs font-semibold text-blue-900">{analisis.proveedor === "codex" ? "Análisis sugerido por ChatGPT (Codex), respaldo de Gemini" : "Análisis sugerido por IA"}</p>
+                  <p className="mb-1 text-xs font-semibold text-blue-900">{analisis.proveedor === "codex"
+                    ? `Análisis sugerido por ChatGPT (Codex)${analisis.respaldo ? ", respaldo de Gemini" : ""}`
+                    : "Análisis sugerido por Gemini"}</p>
                   <pre className="max-h-[40vh] overflow-auto whitespace-pre-wrap break-words text-xs leading-relaxed text-blue-950">{analisis.texto}</pre>
                 </div>
               )}
@@ -1055,15 +1087,44 @@ export default function IncidenciasPage() {
           )}
           <DialogFooter>
             {canCreateTask && detail?.Inc_Cod && detail.Inc_Proyecto && !detail.Inc_Cursor_Url && (
-              <Button type="button" variant="outline" disabled={cursorLoading} onClick={() => cursorConfirm ? void solicitarCursor(detail) : setCursorConfirm(true)}>
-                {cursorLoading ? "Iniciando propuesta..." : cursorConfirm ? "Autorizar propuesta" : "Proponer corrección con IA"}
-              </Button>
+              <div className="flex items-center gap-1">
+                <Select
+                  aria-label="IA para proponer la corrección"
+                  title="IA para proponer la corrección"
+                  value={iaPropuesta}
+                  disabled={cursorLoading}
+                  onChange={(e) => { setIaPropuesta(e.target.value as typeof iaPropuesta); setCursorConfirm(false); setCursorError(""); }}
+                  wrapperClassName="w-[150px]"
+                >
+                  <option value="auto">Automático</option>
+                  <option value="cursor">Cursor</option>
+                  <option value="codex">ChatGPT (Codex)</option>
+                  <option value="gemini">Gemini (solo texto)</option>
+                </Select>
+                <Button type="button" variant="outline" disabled={cursorLoading} onClick={() => cursorConfirm || iaPropuesta === "gemini" ? void solicitarCursor(detail) : setCursorConfirm(true)}>
+                  {cursorLoading ? (iaPropuesta === "gemini" ? "Generando..." : "Iniciando propuesta...") : cursorConfirm ? "Autorizar propuesta" : "Proponer corrección"}
+                </Button>
+              </div>
             )}
             {canManage && detail?.Inc_Cod && (
-              <Button type="button" variant="outline" disabled={analizando} onClick={() => void analizar(detail)}>
-                {analizando ? <Loader2 className="size-4 animate-spin" /> : null}
-                {analizando ? "Analizando..." : "Analizar con IA"}
-              </Button>
+              <div className="flex items-center gap-1">
+                <Select
+                  aria-label="IA para analizar"
+                  title="IA para analizar"
+                  value={iaAnalisis}
+                  disabled={analizando}
+                  onChange={(e) => { setIaAnalisis(e.target.value as typeof iaAnalisis); setAnalisisError(""); }}
+                  wrapperClassName="w-[150px]"
+                >
+                  <option value="auto">Automático</option>
+                  <option value="gemini">Gemini</option>
+                  <option value="codex">ChatGPT (Codex)</option>
+                </Select>
+                <Button type="button" variant="outline" disabled={analizando} onClick={() => void analizar(detail)}>
+                  {analizando ? <Loader2 className="size-4 animate-spin" /> : null}
+                  {analizando ? "Analizando..." : "Analizar"}
+                </Button>
+              </div>
             )}
             <Button type="button" variant="secondary" onClick={() => setDetail(null)}>
               Cerrar

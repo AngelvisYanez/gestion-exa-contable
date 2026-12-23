@@ -110,7 +110,11 @@ export async function POST(req: NextRequest) {
       if (!Number.isSafeInteger(incCod) || incCod <= 0) {
         return NextResponse.json({ success: false, message: "Inc_Cod invalido" }, { status: 400 });
       }
-      return NextResponse.json({ success: true, ...(await proponerCorreccionCursor(db, incCod)) });
+      const proveedor = body.proveedor ?? "auto";
+      if (proveedor !== "auto" && proveedor !== "cursor" && proveedor !== "codex" && proveedor !== "gemini") {
+        return NextResponse.json({ success: false, message: "Proveedor de corrección no válido." }, { status: 400 });
+      }
+      return NextResponse.json({ success: true, ...(await proponerCorreccionCursor(db, incCod, proveedor)) });
     }
 
     if (action === "analizar") {
@@ -118,7 +122,11 @@ export async function POST(req: NextRequest) {
       if (!Number.isSafeInteger(incCod) || incCod <= 0) {
         return NextResponse.json({ success: false, message: "Inc_Cod invalido" }, { status: 400 });
       }
-      return NextResponse.json({ success: true, ...(await analizarIncidencia(db, incCod)) });
+      const proveedor = body.proveedor ?? "auto";
+      if (proveedor !== "auto" && proveedor !== "gemini" && proveedor !== "codex") {
+        return NextResponse.json({ success: false, message: "Proveedor de análisis no válido." }, { status: 400 });
+      }
+      return NextResponse.json({ success: true, ...(await analizarIncidencia(db, incCod, proveedor)) });
     }
 
     if (action === "crear_tarea") {

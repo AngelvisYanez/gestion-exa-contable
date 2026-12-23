@@ -68,8 +68,15 @@ it("informa una sesión sin autenticar sin exponer stderr", async (t) => {
   fakeCodex(t, 'console.error("not logged in token=secreto-ficticio"); process.exit(1);');
   const result = await generateWithCodexCli(prompt);
   assert.equal(result.ok, false);
-  assert.match(result.ok ? "" : result.error, /no está autenticada/);
+  assert.match(result.ok ? "" : result.error, /no tiene la sesión iniciada/);
   assert.doesNotMatch(JSON.stringify(result), /secreto-ficticio/);
+});
+
+it("informa el límite de uso de la cuenta de ChatGPT", async (t) => {
+  fakeCodex(t, 'console.error("ERROR: You\u2019ve hit your usage limit. Upgrade to Pro"); process.exit(1);');
+  const result = await generateWithCodexCli(prompt);
+  assert.equal(result.ok, false);
+  assert.match(result.ok ? "" : result.error, /límite de uso/);
 });
 
 it("informa el código de salida sin adjuntar stderr", async (t) => {
@@ -95,7 +102,7 @@ it("informa ENOENT y permite desactivar el respaldo", async (t) => {
   setEnv(t, "CODEX_FALLBACK_ENABLED", "true");
   const result = await generateWithCodexCli(prompt);
   assert.equal(result.ok, false);
-  assert.match(result.ok ? "" : result.error, /No se encontró el binario/);
+  assert.match(result.ok ? "" : result.error, /no está instalado/);
   process.env.CODEX_FALLBACK_ENABLED = "false";
   const disabled = await generateWithCodexCli(prompt);
   assert.equal(disabled.ok, false);

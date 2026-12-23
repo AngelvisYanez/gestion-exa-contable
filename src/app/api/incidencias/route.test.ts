@@ -246,6 +246,17 @@ it("guarda, audita y restablece los permisos y aplica sus cambios a la bandeja t
     ["respaldo:generateContent", "principal:generateContent", "respaldo:generateContent", "principal:generateContent"],
   );
 
+  const soloGemini = await POST(request(api, operator, { action: "analizar", Inc_Cod: 42, proveedor: "gemini" }));
+  assert.equal(soloGemini.status, 503);
+  const avisoGemini = (await soloGemini.json()).message;
+  assert.match(avisoGemini, /Gemini está saturado/);
+  assert.match(avisoGemini, /Prueba con ChatGPT \(Codex\)/);
+  assert.doesNotMatch(avisoGemini, /Codex CLI|código/);
+  for (const action of ["analizar", "cursor_proponer"]) {
+    const invalido = await POST(request(api, operator, { action, Inc_Cod: 42, proveedor: "otro" }));
+    assert.equal(invalido.status, 400);
+  }
+
   const reset = await postUsuarios(request(usersApi, manager, { action: "reset_permissions", rol: "developer" }));
   assert.equal(reset.status, 200);
   const resetPermissions = (await reset.json()).rolePermissions.developer;
