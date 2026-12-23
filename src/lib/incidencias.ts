@@ -3,7 +3,15 @@ import fs from "fs";
 import path from "path";
 import type { Prisma } from "@prisma/client";
 import { GeminiGenerationError, generateWithGemini } from "./brief/gemini";
-import { generateWithCodexCli, proponerCorreccionCodex, redactarDatosIncidencia } from "./codex-fallback";
+import {
+  claudeConfigurado,
+  generateWithClaudeCli,
+  generateWithCodexCli,
+  NOMBRE_AGENTE,
+  proponerCorreccionCodex,
+  redactarDatosIncidencia,
+  type AgenteCli,
+} from "./codex-fallback";
 import { allowedDatabases, getPrisma, sanitizeDbDis } from "./db";
 import { tasksEmpCod } from "./empresa";
 import { createTarea } from "./tareas";
@@ -1218,8 +1226,9 @@ export async function updateIncidenciaEstado(
   );
 }
 
-export type IaAnalisisProveedor = "auto" | "gemini" | "codex";
-export type IaPropuestaProveedor = "auto" | "cursor" | "codex" | "gemini";
+export type IaAnalisisProveedor = "auto" | "gemini" | "codex" | "claude";
+export type IaPropuestaProveedor = "auto" | "cursor" | "codex" | "claude" | "gemini";
+const NOMBRE_IA = { gemini: "Gemini", ...NOMBRE_AGENTE } as const;
 
 /** Traduce el mensaje genérico del cliente Gemini a uno que nombra al proveedor. */
 function mensajeGemini(error: string) {
@@ -1232,27 +1241,39 @@ function mensajeGemini(error: string) {
 async function generarIaIncidencia(opts: Parameters<typeof generateWithGemini>[0], proveedor: IaAnalisisProveedor = "auto") {
   // Reserva margen para guardar el resultado antes del maxDuration de 120 s.
   const deadline = performance.now() + 115_000;
-  let geminiError: string | null = null;
+  // Automático: Gemini → ChatGPT (Codex) → Claude (solo si el servidor tiene su token).
+  const cadena: Array<keyof typeof NOMBRE_IA> = proveedor === "auto"
+    ? ["gemini", "codex", ...(claudeConfigurado() ? ["claude" as const] : [])]
+    : [proveedor];
+  const errores: string[] = [];
   let status: 502 | 503 = 503;
-  if (proveedor !== "codex") {
-    const gemini = await generateWithGemini(opts).catch(() => ({
-      ok: false as const, error: "No se pudo completar la solicitud a Gemini.", status: 503 as const,
-    }));
-    if (gemini.ok) return { ...gemini, proveedor: "gemini" as const, respaldo: false };
-    geminiError = mensajeGemini(gemini.error);
-    status = gemini.status;
-    if (proveedor === "gemini") {
-      return { ok: false as const, error: `${geminiError} Prueba con ChatGPT (Codex) o vuelve a intentarlo en unos minutos.`, status };
+  for (const ia of cadena) {
+    const restante = deadline - performance.now();
+    if (restante < 5_000) {
+      errores.push(`${NOMBRE_IA[ia]}: no quedó tiempo para intentarlo.`);
+      continue;
     }
+    if (ia === "gemini") {
+      const gemini = await generateWithGemini(opts).catch(() => ({
+        ok: false as const, error: "No se pudo completar la solicitud a Gemini.", status: 503 as const,
+      }));
+      if (gemini.ok) return { ...gemini, proveedor: "gemini" as const, respaldo: false };
+      errores.push(mensajeGemini(gemini.error));
+      status = gemini.status;
+      continue;
+    }
+    const generar = ia === "codex" ? generateWithCodexCli : generateWithClaudeCli;
+    const res = await generar({ ...opts, timeoutMs: restante });
+    if (res.ok) return { ...res, proveedor: ia, respaldo: proveedor === "auto" };
+    errores.push(res.error);
   }
-  const codex = await generateWithCodexCli({ ...opts, timeoutMs: deadline - performance.now() });
-  if (codex.ok) return { ...codex, proveedor: "codex" as const, respaldo: proveedor === "auto" };
-  if (proveedor === "codex") {
-    return { ok: false as const, error: `${codex.error}${/otra IA/.test(codex.error) ? "" : " Prueba con Gemini."}`, status };
+  if (cadena.length === 1) {
+    const unico = errores[0] ?? "La IA no respondió.";
+    return { ok: false as const, error: /otra IA/.test(unico) ? unico : `${unico} Prueba con otra IA o vuelve a intentarlo en unos minutos.`, status };
   }
   return {
     ok: false as const,
-    error: `Ninguna IA pudo responder. ${geminiError} ${codex.error.replace(/\s*[^.]*usa otra IA\.$/i, "")} Vuelve a intentarlo en unos minutos.`,
+    error: `Ninguna IA pudo responder. ${errores.map((e) => e.replace(/\s*[^.]*usa otra IA\.$/i, "")).join(" ")} Vuelve a intentarlo en unos minutos.`,
     status,
   };
 }
@@ -1323,7 +1344,7 @@ Si falta codigo o evidencia, dilo explicitamente. La respuesta es una sugerencia
     throw new GeminiGenerationError(ai.error, ai.status);
   }
   await addIncidenciaEvento(dbDis, incCod, "analisis_ia", ai.text,
-    ai.proveedor === "codex" ? (ai.respaldo ? "ChatGPT (Codex), respaldo de Gemini" : "ChatGPT (Codex)") : ai.model);
+    ai.proveedor === "gemini" ? ai.model : `${NOMBRE_IA[ai.proveedor]}${ai.respaldo ? ", respaldo de Gemini" : ""}`);
   return { Inc_Cod: incCod, analisis: ai.text, modelo: ai.model, proveedor: ai.proveedor, respaldo: ai.respaldo, contextoCodigo: Boolean(codigo) };
 }
 
@@ -1374,7 +1395,7 @@ Log:\n${(row.Inc_Mensaje || row.Inc_Titulo).slice(0, 6000)}`,
 
   let motivo = "Cursor no está configurado en el servidor (falta CURSOR_API_KEY)";
   if (proveedor === "cursor" && !key) throw new Error(`${motivo}. Prueba con ChatGPT (Codex).`);
-  if (key && proveedor !== "codex") {
+  if (key && (proveedor === "auto" || proveedor === "cursor")) {
     await reservar();
     let url: string | undefined;
     const signal = AbortSignal.timeout(30_000);
@@ -1432,21 +1453,25 @@ Trabaja solo en una rama nueva. Agrega pruebas pertinentes y abre un PR para rev
     });
   }
 
-  if (proveedor === "cursor") throw new Error(`${motivo}. Prueba con ChatGPT (Codex).`);
+  if (proveedor === "cursor") throw new Error(`${motivo}. Prueba con ChatGPT (Codex) o Claude.`);
+  // Directo a un agente CLI, o respaldo de Cursor en modo automático.
+  const agente: AgenteCli = proveedor === "claude" ? "claude" : "codex";
+  const nombre = NOMBRE_AGENTE[agente];
+  const directo = proveedor === agente;
   if (!(process.env.GITLAB_TOKEN?.trim() || process.env.EXA_GITLAB_TOKEN?.trim())) {
-    throw new Error(proveedor === "codex"
-      ? "ChatGPT (Codex) necesita el token de GitLab configurado en el servidor para crear el Merge Request."
-      : `${motivo}, y ChatGPT (Codex) no tiene el token de GitLab configurado.`);
+    throw new Error(directo
+      ? `${nombre} necesita el token de GitLab configurado en el servidor para crear el Merge Request.`
+      : `${motivo}, y ${nombre} no tiene el token de GitLab configurado.`);
   }
   return proponerCorreccionCodex({
     proyecto, repo, startingRef, incCod, evidencia,
     reservar: async () => {
       await reservar();
       try {
-        await addIncidenciaEvento(dbDis, incCod, proveedor === "codex" ? "codex" : "cursor_fallback",
-          proveedor === "codex"
-            ? "Corrección solicitada a ChatGPT (Codex)."
-            : `Cursor no disponible (${motivo}); se delegó la corrección a ChatGPT (Codex).`);
+        await addIncidenciaEvento(dbDis, incCod, directo ? agente : "cursor_fallback",
+          directo
+            ? `Corrección solicitada a ${nombre}.`
+            : `Cursor no disponible (${motivo}); se delegó la corrección a ${nombre}.`);
       } catch (error) {
         await guardarUrl(null);
         throw error;
@@ -1454,15 +1479,15 @@ Trabaja solo en una rama nueva. Agrega pruebas pertinentes y abre un PR para rev
     },
     completar: async (url, resumen) => {
       await prisma.$transaction(async (tx) => {
-        if (await guardarUrl(url, tx)) await addIncidenciaEvento(dbDis, incCod, "codex_mr", resumen, url, tx);
+        if (await guardarUrl(url, tx)) await addIncidenciaEvento(dbDis, incCod, `${agente}_mr`, resumen, url, tx);
       });
     },
     fallar: async (error) => {
       await prisma.$transaction(async (tx) => {
-        if (await guardarUrl(null, tx)) await addIncidenciaEvento(dbDis, incCod, "codex_error", error, undefined, tx);
+        if (await guardarUrl(null, tx)) await addIncidenciaEvento(dbDis, incCod, `${agente}_error`, error, undefined, tx);
       });
     },
-  });
+  }, agente);
 }
 
 export async function resolverIncidenciaConSolucion(dbDis: string, incCod: number) {
@@ -1512,7 +1537,7 @@ Devuelve solo texto plano con:
         .join("\n")),
     });
     if (ai.ok) {
-      solucion = ai.respaldo ? `[Generado por ChatGPT (Codex) como respaldo de Gemini]\n${ai.text}` : ai.text;
+      solucion = ai.respaldo ? `[Generado por ${NOMBRE_IA[ai.proveedor]} como respaldo de Gemini]\n${ai.text}` : ai.text;
     } else {
       aiError = ai.error;
       solucion =

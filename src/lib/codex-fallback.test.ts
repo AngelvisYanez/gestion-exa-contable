@@ -5,7 +5,7 @@ import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it, type TestContext } from "node:test";
-import { generateWithCodexCli, proponerCorreccionCodex, redactarDatosIncidencia } from "./codex-fallback";
+import { generateWithClaudeCli, generateWithCodexCli, proponerCorreccionCodex, redactarDatosIncidencia } from "./codex-fallback";
 
 const spawn = childProcess.spawn;
 const prompt = { system: "Sistema de prueba", user: "Incidencia de prueba" };
@@ -122,12 +122,14 @@ it("rechaza un directorio de producción antes de reservar", async (t) => {
   }), /fuera de \/var\/www/);
 });
 
-it("reserva y publica en segundo plano una rama para revisión", { timeout: 20_000 }, async (t) => {
+for (const agente of ["codex", "claude"] as const) it(`reserva y publica en segundo plano una rama para revisión (${agente})`, { timeout: 20_000 }, async (t) => {
   const root = await mkdtemp(join(tmpdir(), "codex-test-repos-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   setEnv(t, "CODEX_REPOS_DIR", root);
   setEnv(t, "CODEX_BIN", "codex-falso");
   setEnv(t, "CODEX_FALLBACK_ENABLED", "true");
+  setEnv(t, "CLAUDE_BIN", "claude-falso");
+  setEnv(t, "CLAUDE_ENABLED", "true");
   setEnv(t, "GITLAB_TOKEN", "token-ficticio");
   setEnv(t, "CODEX_TIMEOUT_MS", "120000");
   const commands: string[] = [];
@@ -141,6 +143,15 @@ it("reserva y publica en segundo plano una rama para revisión", { timeout: 20_0
       assert.equal(options.env?.GIT_CONFIG_VALUE_0, undefined);
       script = 'const fs = require("node:fs"); fs.readFileSync(0); fs.writeFileSync("archivo.php", "<?php"); fs.writeFileSync(process.argv[1], "/merge\\nReparación mínima");';
       return spawn(process.execPath, ["-e", script, args[args.indexOf("-o") + 1]], options);
+    }
+    if (bin === "claude-falso") {
+      assert.equal(agente, "claude");
+      assert.equal(args[args.indexOf("--permission-mode") + 1], "acceptEdits");
+      assert.equal(args.at(-1), "Bash(php -l:*)");
+      assert.equal(args[args.indexOf("--tools") + 1], "Read,Edit,Write,Glob,Grep,Bash");
+      assert.equal(options.env?.GIT_CONFIG_VALUE_0, undefined);
+      script = 'const fs = require("node:fs"); fs.readFileSync(0); fs.writeFileSync("archivo.php", "<?php"); process.stdout.write("/merge\\nReparación mínima");';
+      return spawn(process.execPath, ["-e", script], options);
     }
     if (bin === "php") {
       assert.deepEqual(args, ["-l", join(String(options.cwd), "archivo.php")]);
@@ -181,9 +192,9 @@ it("reserva y publica en segundo plano una rama para revisión", { timeout: 20_0
     reservar: async () => { reserved = true; },
     completar: async (link, summary) => completed.resolve({ url: link, summary }),
     fallar: async (reason) => completed.reject(new Error(reason)),
-  });
+  }, agente);
   assert.equal(reserved, true);
-  assert.deepEqual(result, { url: "pending", proveedor: "codex" });
+  assert.deepEqual(result, { url: "pending", proveedor: agente });
   assert.deepEqual(await completed.promise, { url, summary: "/merge\nReparación mínima" });
   assert.deepEqual(await readdir(root), ["erp.git"]);
   assert.ok(commands.includes("php -l") && commands.indexOf("php -l") < commands.indexOf("commit"));
@@ -197,4 +208,60 @@ it("redacta valores conocidos y credenciales del log", (t) => {
     redactarDatosIncidencia('token="con espacios", password=sintético, valor-ficticio'),
     "token=[REDACTADO], password=[REDACTADO], [REDACTADO]",
   );
+});
+
+function fakeClaude(t: TestContext, script: string) {
+  setEnv(t, "CLAUDE_BIN", "claude-falso");
+  setEnv(t, "CLAUDE_ENABLED", "true");
+  setEnv(t, "CODEX_TIMEOUT_MS", "120000");
+  const calls: Array<{ args: string[] }> = [];
+  t.mock.method(childProcess, "spawn", (bin: string, args: string[], options: SpawnOptions) => {
+    assert.equal(bin, "claude-falso");
+    calls.push({ args });
+    return spawn(process.execPath, ["-e", script], options);
+  });
+  return calls;
+}
+
+it("Claude analiza sin herramientas, con el token propio y sin otros secretos", async (t) => {
+  const calls = fakeClaude(t, `
+    const fs = require("node:fs");
+    if (!process.env.CLAUDE_CODE_OAUTH_TOKEN) process.exit(5);
+    for (const name of ["GITLAB_TOKEN", "GEMINI_API_KEY", "DATABASE_URL", "CURSOR_API_KEY"]) {
+      if (process.env[name]) process.exit(7);
+    }
+    const prompt = fs.readFileSync(0, "utf8");
+    if (!prompt.includes("Incidencia de prueba") || !prompt.includes("No ejecutes comandos")) process.exit(8);
+    console.log("  análisis de Claude  ");
+  `);
+  setEnv(t, "CLAUDE_CODE_OAUTH_TOKEN", "token-ficticio");
+  for (const name of ["GITLAB_TOKEN", "GEMINI_API_KEY", "DATABASE_URL", "CURSOR_API_KEY"]) setEnv(t, name, `valor-${name}`);
+  assert.deepEqual(await generateWithClaudeCli(prompt), { ok: true, text: "análisis de Claude", model: "Claude (Claude Code)" });
+  const args = calls[0].args;
+  assert.equal(args[0], "-p");
+  assert.equal(args[args.indexOf("--tools") + 1], "");
+  assert.ok(args.includes("--no-session-persistence"));
+  assert.ok(!args.includes("--permission-mode"));
+});
+
+it("Claude informa el límite de uso aunque lo escriba en stdout", async (t) => {
+  fakeClaude(t, 'console.log("Claude AI usage limit reached|1798000000"); process.exit(1);');
+  const result = await generateWithClaudeCli(prompt);
+  assert.equal(result.ok, false);
+  assert.match(result.ok ? "" : result.error, /cuenta de Claude alcanzó su límite de uso/);
+});
+
+it("Claude informa la sesión sin iniciar y oculta la salida", async (t) => {
+  fakeClaude(t, 'console.error("Invalid API key · Please run /login token=secreto-ficticio"); process.exit(1);');
+  const result = await generateWithClaudeCli(prompt);
+  assert.equal(result.ok, false);
+  assert.match(result.ok ? "" : result.error, /Claude no tiene la sesión iniciada/);
+  assert.doesNotMatch(JSON.stringify(result), /secreto-ficticio/);
+});
+
+it("Claude se puede deshabilitar", async (t) => {
+  setEnv(t, "CLAUDE_ENABLED", "false");
+  const result = await generateWithClaudeCli(prompt);
+  assert.equal(result.ok, false);
+  assert.match(result.ok ? "" : result.error, /deshabilitado/);
 });

@@ -111,7 +111,7 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ success: false, message: "Inc_Cod invalido" }, { status: 400 });
       }
       const proveedor = body.proveedor ?? "auto";
-      if (proveedor !== "auto" && proveedor !== "cursor" && proveedor !== "codex" && proveedor !== "gemini") {
+      if (!["auto", "cursor", "codex", "claude", "gemini"].includes(proveedor)) {
         return NextResponse.json({ success: false, message: "Proveedor de corrección no válido." }, { status: 400 });
       }
       return NextResponse.json({ success: true, ...(await proponerCorreccionCursor(db, incCod, proveedor)) });
@@ -123,7 +123,7 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ success: false, message: "Inc_Cod invalido" }, { status: 400 });
       }
       const proveedor = body.proveedor ?? "auto";
-      if (proveedor !== "auto" && proveedor !== "gemini" && proveedor !== "codex") {
+      if (!["auto", "gemini", "codex", "claude"].includes(proveedor)) {
         return NextResponse.json({ success: false, message: "Proveedor de análisis no válido." }, { status: 400 });
       }
       return NextResponse.json({ success: true, ...(await analizarIncidencia(db, incCod, proveedor)) });
