@@ -1,0 +1,193 @@
+import assert from "node:assert/strict";
+import childProcess, { type SpawnOptions } from "node:child_process";
+import { existsSync } from "node:fs";
+import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { it, type TestContext } from "node:test";
+import { generateWithCodexCli, proponerCorreccionCodex, redactarDatosIncidencia } from "./codex-fallback";
+
+const spawn = childProcess.spawn;
+const prompt = { system: "Sistema de prueba", user: "Incidencia de prueba" };
+
+function setEnv(t: TestContext, name: string, value: string) {
+  const previous = process.env[name];
+  process.env[name] = value;
+  t.after(() => {
+    if (previous === undefined) delete process.env[name];
+    else process.env[name] = previous;
+  });
+}
+
+function fakeCodex(t: TestContext, script: string) {
+  setEnv(t, "CODEX_BIN", "codex-falso");
+  setEnv(t, "CODEX_FALLBACK_ENABLED", "true");
+  setEnv(t, "CODEX_TIMEOUT_MS", "120000");
+  const dirs: string[] = [];
+  t.mock.method(childProcess, "spawn", (bin: string, args: string[], options: SpawnOptions) => {
+    assert.equal(bin, "codex-falso");
+    assert.ok(args.includes("read-only"));
+    assert.ok(args.includes("--skip-git-repo-check"));
+    assert.equal(args.at(-1), "-");
+    assert.equal(args[args.indexOf("-o") + 1], join(String(options.cwd), "respuesta.txt"));
+    dirs.push(String(options.cwd));
+    return spawn(process.execPath, ["-e", script], options);
+  });
+  return dirs;
+}
+
+it("envía el prompt por stdin, aísla secretos y prioriza el archivo de salida", async (t) => {
+  const dirs = fakeCodex(t, `
+    const fs = require("node:fs");
+    if (fs.readdirSync(".").length) process.exit(6);
+    for (const name of ["GITLAB_TOKEN", "EXA_GITLAB_TOKEN", "CURSOR_API_KEY", "GEMINI_API_KEY", "DATABASE_URL"]) {
+      if (process.env[name]) process.exit(7);
+    }
+    const prompt = fs.readFileSync(0, "utf8");
+    if (!prompt.includes("Sistema de prueba") || !prompt.includes("Incidencia de prueba") ||
+        !prompt.includes("No ejecutes comandos")) process.exit(8);
+    fs.writeFileSync("respuesta.txt", "  análisis de prueba  ");
+    console.log("salida alternativa");
+  `);
+  for (const name of ["GITLAB_TOKEN", "EXA_GITLAB_TOKEN", "CURSOR_API_KEY", "GEMINI_API_KEY", "DATABASE_URL"]) {
+    setEnv(t, name, `valor-ficticio-${name}`);
+  }
+  assert.deepEqual(await generateWithCodexCli(prompt), { ok: true, text: "análisis de prueba", model: "ChatGPT (Codex CLI)" });
+  assert.equal(dirs.length, 1);
+  assert.equal(existsSync(dirs[0]), false);
+});
+
+it("usa stdout si el archivo está vacío", async (t) => {
+  fakeCodex(t, 'require("node:fs").writeFileSync("respuesta.txt", " "); console.log("respuesta alternativa");');
+  const result = await generateWithCodexCli(prompt);
+  assert.ok(result.ok);
+  assert.equal(result.text, "respuesta alternativa");
+});
+
+it("informa una sesión sin autenticar sin exponer stderr", async (t) => {
+  fakeCodex(t, 'console.error("not logged in token=secreto-ficticio"); process.exit(1);');
+  const result = await generateWithCodexCli(prompt);
+  assert.equal(result.ok, false);
+  assert.match(result.ok ? "" : result.error, /no está autenticada/);
+  assert.doesNotMatch(JSON.stringify(result), /secreto-ficticio/);
+});
+
+it("informa el código de salida sin adjuntar stderr", async (t) => {
+  fakeCodex(t, 'console.error("secreto-ficticio"); process.exit(9);');
+  const result = await generateWithCodexCli(prompt);
+  assert.equal(result.ok, false);
+  assert.match(result.ok ? "" : result.error, /código 9/);
+  assert.doesNotMatch(JSON.stringify(result), /secreto-ficticio/);
+});
+
+it("termina el proceso al expirar el plazo y retira el temporal", async (t) => {
+  const dirs = fakeCodex(t, 'setInterval(() => {}, 1000);');
+  const result = await generateWithCodexCli({ ...prompt, timeoutMs: 80 });
+  assert.equal(result.ok, false);
+  assert.match(result.ok ? "" : result.error, /agotó el tiempo/);
+  assert.equal(existsSync(dirs[0]), false);
+});
+
+it("informa ENOENT y permite desactivar el respaldo", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "codex-test-bin-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  setEnv(t, "CODEX_BIN", join(dir, "bin-inexistente"));
+  setEnv(t, "CODEX_FALLBACK_ENABLED", "true");
+  const result = await generateWithCodexCli(prompt);
+  assert.equal(result.ok, false);
+  assert.match(result.ok ? "" : result.error, /No se encontró el binario/);
+  process.env.CODEX_FALLBACK_ENABLED = "false";
+  const disabled = await generateWithCodexCli(prompt);
+  assert.equal(disabled.ok, false);
+  assert.match(disabled.ok ? "" : disabled.error, /deshabilitado/);
+});
+
+it("rechaza un directorio de producción antes de reservar", async (t) => {
+  setEnv(t, "CODEX_FALLBACK_ENABLED", "true");
+  setEnv(t, "GITLAB_TOKEN", "token-ficticio");
+  setEnv(t, "CODEX_REPOS_DIR", "/var/www/vhosts/erp.exacontable.com/httpdocs");
+  await assert.rejects(proponerCorreccionCodex({
+    proyecto: "erp", repo: "https://gitlab.com/eniebla/exa", startingRef: "version_newphp8",
+    incCod: 48, evidencia: "log",
+    reservar: async () => assert.fail("No debe reservar"),
+    completar: async () => assert.fail("No debe completar"),
+    fallar: async () => assert.fail("No debe lanzar el trabajo"),
+  }), /fuera de \/var\/www/);
+});
+
+it("reserva y publica en segundo plano una rama para revisión", { timeout: 20_000 }, async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "codex-test-repos-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  setEnv(t, "CODEX_REPOS_DIR", root);
+  setEnv(t, "CODEX_BIN", "codex-falso");
+  setEnv(t, "CODEX_FALLBACK_ENABLED", "true");
+  setEnv(t, "GITLAB_TOKEN", "token-ficticio");
+  setEnv(t, "CODEX_TIMEOUT_MS", "120000");
+  const commands: string[] = [];
+  let branch = "";
+  t.mock.method(childProcess, "spawn", (bin: string, args: string[], options: SpawnOptions) => {
+    assert.doesNotMatch(args.join(" "), /token-ficticio/);
+    assert.equal(options.env?.GITLAB_TOKEN, undefined);
+    let script = "";
+    if (bin === "codex-falso") {
+      assert.ok(args.includes("workspace-write"));
+      assert.equal(options.env?.GIT_CONFIG_VALUE_0, undefined);
+      script = 'const fs = require("node:fs"); fs.readFileSync(0); fs.writeFileSync("archivo.php", "<?php"); fs.writeFileSync(process.argv[1], "/merge\\nReparación mínima");';
+      return spawn(process.execPath, ["-e", script, args[args.indexOf("-o") + 1]], options);
+    }
+    if (bin === "php") {
+      assert.deepEqual(args, ["-l", join(String(options.cwd), "archivo.php")]);
+      assert.equal(options.env?.GIT_CONFIG_VALUE_0, undefined);
+      commands.push("php -l");
+      return spawn(process.execPath, ["-e", ""], options);
+    }
+    const command = ["clone", "fetch", "push", "rev-parse", "status", "diff", "commit", "worktree", "branch", "add"]
+      .find((name) => args.includes(name));
+    if (command) commands.push(command === "worktree" ? `worktree ${args[args.indexOf(command) + 1]}` : command);
+    assert.equal(Boolean(options.env?.GIT_CONFIG_VALUE_0), ["clone", "fetch", "push"].includes(command || ""));
+    if (command === "clone") script = "require('node:fs').mkdirSync(process.argv[1]);";
+    if (command === "worktree" && args.includes("-b")) {
+      branch = args[args.indexOf("-b") + 1];
+      script = `require('node:fs').mkdirSync(${JSON.stringify(args.at(-2))});`;
+    }
+    if (command === "rev-parse") script = "console.log('revision-base')";
+    if (command === "branch" && args.includes("--show-current")) script = `console.log(${JSON.stringify(branch)})`;
+    if (command === "status") script = "console.log(' M archivo.php')";
+    if (command === "diff") script = "process.stdout.write('archivo.php\\0')";
+    return spawn(process.execPath, ["-e", script, "--", args.at(-1) || ""], options);
+  });
+  const url = "https://gitlab.com/eniebla/exa/-/merge_requests/42";
+  t.mock.method(globalThis, "fetch", async (endpoint: string, options: RequestInit) => {
+    assert.equal(endpoint, "https://gitlab.com/api/v4/projects/eniebla%2Fexa/merge_requests");
+    const body = JSON.parse(String(options.body));
+    assert.equal(body.source_branch, branch);
+    assert.equal(body.target_branch, "version_newphp8");
+    assert.equal(body.remove_source_branch, true);
+    assert.match(body.description, /^> \/merge$/m);
+    return Response.json({ web_url: url });
+  });
+  const completed = Promise.withResolvers<{ url: string; summary: string }>();
+  let reserved = false;
+  const result = await proponerCorreccionCodex({
+    proyecto: "erp", repo: "https://gitlab.com/eniebla/exa", startingRef: "version_newphp8",
+    incCod: 48, evidencia: "log",
+    reservar: async () => { reserved = true; },
+    completar: async (link, summary) => completed.resolve({ url: link, summary }),
+    fallar: async (reason) => completed.reject(new Error(reason)),
+  });
+  assert.equal(reserved, true);
+  assert.deepEqual(result, { url: "pending", proveedor: "codex" });
+  assert.deepEqual(await completed.promise, { url, summary: "/merge\nReparación mínima" });
+  assert.deepEqual(await readdir(root), ["erp.git"]);
+  assert.ok(commands.includes("php -l") && commands.indexOf("php -l") < commands.indexOf("commit"));
+  assert.ok(commands.indexOf("commit") < commands.indexOf("push"));
+  assert.deepEqual(commands.slice(-3), ["worktree remove", "worktree prune", "branch"]);
+});
+
+it("redacta valores conocidos y credenciales del log", (t) => {
+  setEnv(t, "EXA_GITLAB_TOKEN", "valor-ficticio");
+  assert.equal(
+    redactarDatosIncidencia('token="con espacios", password=sintético, valor-ficticio'),
+    "token=[REDACTADO], password=[REDACTADO], [REDACTADO]",
+  );
+});

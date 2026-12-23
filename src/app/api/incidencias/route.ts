@@ -7,6 +7,7 @@ import { GeminiGenerationError } from "@/lib/brief/gemini";
 import { tasksDbDis } from "@/lib/empresa";
 import {
   analizarIncidencia,
+  getIncidenciaPropuesta,
   listIncidenciaEventos,
   registrarHitoIncidencia,
   proponerCorreccionCursor,
@@ -45,7 +46,9 @@ export async function GET(req: NextRequest) {
       hasRolePermission(session, "tareas.crear") && hasRolePermission(session, "tareas.asignar");
     const eventIncCod = Number(sp.get("eventos"));
     if (Number.isSafeInteger(eventIncCod) && eventIncCod > 0) {
-      return NextResponse.json({ success: true, eventos: await listIncidenciaEventos(db, eventIncCod) });
+      const eventos = await listIncidenciaEventos(db, eventIncCod);
+      const propuesta = await getIncidenciaPropuesta(db, eventIncCod);
+      return NextResponse.json({ success: true, eventos, propuesta });
     }
 
     const data = await listIncidencias(db, { estado, nivel, proyecto, fechaDesde, fechaHasta, q, sync });

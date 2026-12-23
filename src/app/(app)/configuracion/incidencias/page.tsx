@@ -70,6 +70,23 @@ type Kpis = {
 type LogFile = { path: string; exists: boolean; size: number };
 type IncidenciaEvento = { Eve_Cod: number; Eve_Tipo: string; Eve_Detalle: string | null; Eve_Referencia: string | null; Eve_Fecha: string };
 
+const etiquetasEvento: Record<string, string> = {
+  analisis_ia: "Análisis con IA",
+  analisis_error: "Error del análisis con IA",
+  cursor: "Solicitud a Cursor",
+  cursor_error: "Error de Cursor",
+  cursor_fallback: "Cursor no disponible: delegado a ChatGPT (Codex)",
+  codex_mr: "Merge Request creado por ChatGPT (Codex)",
+  codex_error: "Error de ChatGPT (Codex)",
+  mr: "MR registrado manualmente",
+  despliegue: "Despliegue registrado manualmente",
+};
+
+function etiquetaEvento(evento: IncidenciaEvento) {
+  if (evento.Eve_Tipo === "analisis_ia" && /codex/i.test(evento.Eve_Referencia || "")) return "Análisis con ChatGPT (Codex)";
+  return etiquetasEvento[evento.Eve_Tipo] || evento.Eve_Tipo;
+}
+
 function nivelTone(nivel: string) {
   if (nivel === "Fatal") return "danger" as const;
   if (nivel === "Error") return "warning" as const;
@@ -171,27 +188,48 @@ export default function IncidenciasPage() {
   const [hitoReferencia, setHitoReferencia] = useState("");
   const [hitoSaving, setHitoSaving] = useState(false);
   const [hitoError, setHitoError] = useState("");
-  const [analisis, setAnalisis] = useState("");
+  const [analisis, setAnalisis] = useState<{ texto: string; proveedor: string } | null>(null);
   const [analisisError, setAnalisisError] = useState("");
   const [analizando, setAnalizando] = useState(false);
   const [cursorConfirm, setCursorConfirm] = useState(false);
   const [cursorLoading, setCursorLoading] = useState(false);
   const [cursorError, setCursorError] = useState("");
   useEffect(() => {
-    setAnalisis("");
+    setAnalisis(null);
     setAnalisisError("");
     setCursorConfirm(false);
     setCursorError("");
   }, [detail?.Inc_Cod]);
+  const detalleCod = detail?.Inc_Cod;
+  const propuestaEnCurso = detail?.Inc_Cursor_Url === "pending";
   useEffect(() => {
-    if (!detail?.Inc_Cod) { setEventos([]); return; }
+    if (!detalleCod) { setEventos([]); return; }
     let active = true;
-    fetch(`/api/incidencias?Ses_Dat_Dis=${encodeURIComponent(db)}&eventos=${detail.Inc_Cod}`)
-      .then((res) => res.json())
-      .then((data) => { if (active && data.success) setEventos(data.eventos || []); })
-      .catch(() => { if (active) setHitoError("No se pudo cargar la línea del tiempo."); });
-    return () => { active = false; };
-  }, [db, detail?.Inc_Cod, analisis, analisisError, cursorLoading, hitoSaving]);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const actualizar = async () => {
+      try {
+        const res = await fetch(`/api/incidencias?Ses_Dat_Dis=${encodeURIComponent(db)}&eventos=${detalleCod}`, { cache: "no-store" });
+        const data = await res.json();
+        if (!active) return;
+        if (!data.success) throw new Error("No se pudo cargar la línea del tiempo.");
+        setEventos(data.eventos || []);
+        if (!cursorLoading && data.propuesta !== undefined) {
+          const url: string | null = data.propuesta;
+          setDetail((current) => current?.Inc_Cod === detalleCod && current.Inc_Cursor_Url !== url
+            ? { ...current, Inc_Cursor_Url: url } : current);
+          if (propuestaEnCurso && url !== "pending") {
+            setRows((current) => current.map((inc) => inc.Inc_Cod === detalleCod ? { ...inc, Inc_Cursor_Url: url } : inc));
+            return;
+          }
+        }
+      } catch {
+        if (active && !propuestaEnCurso) setHitoError("No se pudo cargar la línea del tiempo.");
+      }
+      if (active && propuestaEnCurso) timer = setTimeout(actualizar, 3000);
+    };
+    void actualizar();
+    return () => { active = false; clearTimeout(timer); };
+  }, [db, detalleCod, propuestaEnCurso, analisis, analisisError, cursorLoading, hitoSaving]);
 
   const guardarHito = async () => {
     if (!detail?.Inc_Cod || !hitoReferencia.trim()) return;
@@ -379,7 +417,7 @@ export default function IncidenciasPage() {
   const analizar = async (inc: Incidencia) => {
     if (!inc.Inc_Cod) return;
     setAnalizando(true);
-    setAnalisis("");
+    setAnalisis(null);
     setAnalisisError("");
     try {
       const res = await fetch("/api/incidencias", {
@@ -389,7 +427,7 @@ export default function IncidenciasPage() {
       });
       const data = await res.json();
       if (!data.success) throw new Error(data.message || "No se pudo analizar la incidencia");
-      setAnalisis(data.analisis || "Sin respuesta de IA");
+      setAnalisis({ texto: data.analisis || "Sin respuesta de IA", proveedor: data.proveedor });
     } catch (e) {
       setAnalisisError(e instanceof Error ? e.message : "Error al analizar");
     } finally {
@@ -408,12 +446,12 @@ export default function IncidenciasPage() {
         body: JSON.stringify({ action: "cursor_proponer", Ses_Dat_Dis: db, Inc_Cod: inc.Inc_Cod }),
       });
       const data = await res.json();
-      if (!data.success) throw new Error(data.message || "No se pudo iniciar Cursor");
-      setDetail({ ...inc, Inc_Cursor_Url: data.url });
+      if (!data.success) throw new Error(data.message || "No se pudo iniciar la propuesta");
+      setDetail((current) => current?.Inc_Cod === inc.Inc_Cod ? { ...current, Inc_Cursor_Url: data.url } : current);
+      setRows((current) => current.map((row) => row.Inc_Cod === inc.Inc_Cod ? { ...row, Inc_Cursor_Url: data.url } : row));
       setCursorConfirm(false);
-      await load();
     } catch (e) {
-      setCursorError(e instanceof Error ? e.message : "Error al iniciar Cursor");
+      setCursorError(e instanceof Error ? e.message : "Error al iniciar la propuesta");
     } finally {
       setCursorLoading(false);
     }
@@ -895,7 +933,7 @@ export default function IncidenciasPage() {
         </DialogContent>
       </Dialog>
 
-      <Dialog open={!!detail} onOpenChange={(o) => { if (!o) { setDetail(null); setAnalisis(""); setAnalisisError(""); } }}>
+      <Dialog open={!!detail} onOpenChange={(o) => { if (!o) { setDetail(null); setAnalisis(null); setAnalisisError(""); } }}>
         <DialogContent className="max-h-[90dvh] sm:max-w-5xl overflow-y-auto">
           <DialogHeader>
             <DialogTitle>Detalle de incidencia</DialogTitle>
@@ -967,14 +1005,17 @@ export default function IncidenciasPage() {
               </pre>
               {analisisError && <Alert variant="destructive">{analisisError}</Alert>}
               {cursorError && <Alert variant="destructive">{cursorError}</Alert>}
-              {cursorConfirm && <p className="text-xs text-muted-foreground">Cursor recibirá el log y podrá proponer cambios en una rama del repositorio. El PR requiere revisión humana; no se fusionará ni desplegará automáticamente.</p>}
+              {cursorConfirm && <p className="text-xs text-muted-foreground">Se intentará con Cursor. Si no está disponible, ChatGPT (Codex) creará una rama y un Merge Request en GitLab para revisión humana. La aplicación nunca fusiona ni despliega la propuesta automáticamente.</p>}
+              {detail.Inc_Cursor_Url === "pending" && <p role="status" className="text-sm text-muted-foreground">Propuesta en curso...</p>}
               {detail.Inc_Cursor_Url && detail.Inc_Cursor_Url !== "pending" && (
-                <a href={detail.Inc_Cursor_Url} target="_blank" rel="noopener noreferrer" className="text-sm font-semibold text-blue-700 underline">Abrir propuesta en Cursor</a>
+                <a href={detail.Inc_Cursor_Url} target="_blank" rel="noopener noreferrer" className="text-sm font-semibold text-blue-700 underline">
+                  {detail.Inc_Cursor_Url.startsWith("https://gitlab.com/") ? "Abrir Merge Request en GitLab (ChatGPT/Codex)" : "Abrir propuesta en Cursor"}
+                </a>
               )}
               {analisis && (
                 <div className="rounded-lg border border-blue-200 bg-blue-50/60 p-3">
-                  <p className="mb-1 text-xs font-semibold text-blue-900">Analisis sugerido por IA</p>
-                  <pre className="max-h-[40vh] overflow-auto whitespace-pre-wrap break-words text-xs leading-relaxed text-blue-950">{analisis}</pre>
+                  <p className="mb-1 text-xs font-semibold text-blue-900">{analisis.proveedor === "codex" ? "Análisis sugerido por ChatGPT (Codex), respaldo de Gemini" : "Análisis sugerido por IA"}</p>
+                  <pre className="max-h-[40vh] overflow-auto whitespace-pre-wrap break-words text-xs leading-relaxed text-blue-950">{analisis.texto}</pre>
                 </div>
               )}
               {detail.Inc_Solucion && (
@@ -992,7 +1033,7 @@ export default function IncidenciasPage() {
                   {eventos.map((evento) => (
                     <li key={evento.Eve_Cod} className="rounded-lg border border-border p-3 text-xs">
                       <div className="flex flex-wrap justify-between gap-2 font-semibold">
-                        <span>{({ analisis_ia: "Análisis con IA", analisis_error: "Error del análisis con IA", cursor: "Solicitud a Cursor", cursor_error: "Error de Cursor", mr: "MR registrado manualmente", despliegue: "Despliegue registrado manualmente" } as Record<string, string>)[evento.Eve_Tipo] || evento.Eve_Tipo}</span>
+                        <span>{etiquetaEvento(evento)}</span>
                         <time className="font-normal text-muted-foreground">{fmtWhen(evento.Eve_Fecha)}</time>
                       </div>
                       {evento.Eve_Detalle && <pre className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-words font-sans leading-relaxed">{evento.Eve_Detalle}</pre>}
@@ -1015,7 +1056,7 @@ export default function IncidenciasPage() {
           <DialogFooter>
             {canCreateTask && detail?.Inc_Cod && detail.Inc_Proyecto && !detail.Inc_Cursor_Url && (
               <Button type="button" variant="outline" disabled={cursorLoading} onClick={() => cursorConfirm ? void solicitarCursor(detail) : setCursorConfirm(true)}>
-                {cursorLoading ? "Iniciando Cursor..." : cursorConfirm ? "Autorizar propuesta" : "Proponer corrección con Cursor"}
+                {cursorLoading ? "Iniciando propuesta..." : cursorConfirm ? "Autorizar propuesta" : "Proponer corrección con IA"}
               </Button>
             )}
             {canManage && detail?.Inc_Cod && (
@@ -1063,7 +1104,7 @@ export default function IncidenciasPage() {
           {resolving ? (
             <div className="flex items-center gap-2 py-8 text-sm text-muted-foreground">
               <Loader2 className="size-4 animate-spin" />
-              Analizando el error con Gemini...
+              Analizando el error con IA...
             </div>
           ) : (
             <div className="space-y-3">
