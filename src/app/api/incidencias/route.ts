@@ -6,6 +6,8 @@ import { tareaContexto } from "@/lib/event-context";
 import { GeminiGenerationError } from "@/lib/brief/gemini";
 import { tasksDbDis } from "@/lib/empresa";
 import {
+  IA_ANALISIS,
+  IA_PROPUESTA,
   analizarIncidencia,
   getIncidenciaPropuesta,
   listIncidenciaEventos,
@@ -118,7 +120,7 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ success: false, message: "Inc_Cod invalido" }, { status: 400 });
       }
       const proveedor = body.proveedor ?? "auto";
-      if (!["auto", "cursor", "codex", "claude", "gemini"].includes(proveedor)) {
+      if (!IA_PROPUESTA.includes(proveedor)) {
         return NextResponse.json({ success: false, message: "Proveedor de corrección no válido." }, { status: 400 });
       }
       return NextResponse.json({ success: true, ...(await proponerCorreccionCursor(db, incCod, proveedor)) });
@@ -130,7 +132,7 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ success: false, message: "Inc_Cod invalido" }, { status: 400 });
       }
       const proveedor = body.proveedor ?? "auto";
-      if (!["auto", "gemini", "codex", "claude"].includes(proveedor)) {
+      if (!IA_ANALISIS.includes(proveedor)) {
         return NextResponse.json({ success: false, message: "Proveedor de análisis no válido." }, { status: 400 });
       }
       return NextResponse.json({ success: true, ...(await analizarIncidencia(db, incCod, proveedor)) });

@@ -59,6 +59,9 @@ it("analiza tickets existentes y aplica permisos, aislamiento por base y revisi�
     GEMINI_MODEL: "principal",
     GEMINI_FALLBACK_MODEL: "respaldo",
     BRIEF_LLM_ENABLED: "1",
+    // Sin agentes CLI: el modo automático no debe lanzar procesos en las pruebas.
+    CODEX_FALLBACK_ENABLED: "false",
+    CLAUDE_ENABLED: "false",
   };
   const previous = Object.fromEntries(Object.keys(settings).map((key) => [key, process.env[key]]));
   Object.assign(process.env, settings);
@@ -113,8 +116,8 @@ it("analiza tickets existentes y aplica permisos, aislamiento por base y revisi�
         }
         filas.set(key, row);
       } else if (sql.includes("UPDATE aud_ticket_diagnostico")) {
-        const [texto, modelo, autor, , conLog, db, id, revision] = params as
-          [string, string, string, number, number, string, number, number];
+        const [texto, modelo, autor, , conLog, , db, id, revision] = params as
+          [string, string, string, number, number, string, string, number, number];
         const row = filas.get(`${db}:${id}`);
         if (!row || row.Dia_Revision !== revision) return 0;
         Object.assign(row, {
@@ -125,8 +128,8 @@ it("analiza tickets existentes y aplica permisos, aislamiento por base y revisi�
       return 1;
     };
     Object.defineProperties(prisma, {
-      $queryRawUnsafe: { value: queryRaw },
-      $executeRawUnsafe: { value: executeRaw },
+      $queryRawUnsafe: { value: queryRaw, configurable: true },
+      $executeRawUnsafe: { value: executeRaw, configurable: true },
     });
   }
 
@@ -189,4 +192,174 @@ it("analiza tickets existentes y aplica permisos, aislamiento por base y revisi�
   assert.equal((await post(actor, { action: "analizar" })).status, 409);
   assert.equal((await (await get(actor)).json()).diagnostico.analisis.desactualizado, true);
   assert.equal((await (await get(sinLog)).json()).diagnostico.analisis, null);
+});
+
+type FilaPropuesta = ReturnType<typeof nuevaFila> & {
+  Dia_Propuesta_Url: string | null; Dia_Propuesta_Proveedor: string | null; Dia_Propuesta_Proyecto: string | null;
+  Dia_Propuesta_Texto: string | null; Dia_Propuesta_Error: string | null; Dia_Propuesta_Con_Log: number;
+  Dia_Propuesta_Autor: string | null; Dia_Propuesta_Fecha: Date | null;
+};
+
+it("propone correcciones de tickets con la IA elegida, sin duplicar ni saltarse permisos", async (t) => {
+  const settings: Record<string, string | undefined> = {
+    GEMINI_API_KEY: "fake-test-key", GEMINI_MODEL: "principal", GEMINI_FALLBACK_MODEL: "respaldo", BRIEF_LLM_ENABLED: "1",
+    CODEX_FALLBACK_ENABLED: "false", CLAUDE_ENABLED: "false", CURSOR_API_KEY: undefined,
+    GITLAB_TOKEN: undefined, EXA_GITLAB_TOKEN: undefined, EXA_GESTION_REPO: undefined, INC_PROYECTOS_INACTIVOS: undefined,
+    ANTIGRAVITY_ENABLED: undefined,
+  };
+  const previous = Object.fromEntries(Object.keys(settings).map((key) => [key, process.env[key]]));
+  for (const [key, value] of Object.entries(settings)) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+  t.after(() => {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+
+  const actor = await sesion(10, { "incidencias.ver": true, "tareas.crear": true });
+  const sinLog = await sesion(10, { "tareas.crear": true });
+  const sinCrear = await sesion(10, { "incidencias.ver": true, "tareas.crear": false });
+  const fila: FilaPropuesta = {
+    ...nuevaFila(), Dia_Analisis: "Falta validar la fecha de emisión", Dia_Fecha: fecha, Dia_Analisis_Revision: 0,
+    Dia_Propuesta_Url: null, Dia_Propuesta_Proveedor: null, Dia_Propuesta_Proyecto: null, Dia_Propuesta_Texto: null,
+    Dia_Propuesta_Error: null, Dia_Propuesta_Con_Log: 0, Dia_Propuesta_Autor: null, Dia_Propuesta_Fecha: null,
+  };
+  const log = {
+    Inc_Cod: incidencia.id, Inc_Titulo: "Error en despacho", Inc_Nivel: "Error",
+    Inc_Proyecto: "despacho", Inc_Fuente: "node", Inc_Archivo: "/app/route.ts", Inc_Linea: 9,
+    Inc_Mensaje: "TypeError: x is undefined", Inc_Ultima_Vez: fecha, Inc_Ocurrencias: 1, Inc_Est: "A",
+  };
+
+  for (const base of new Set([tasksDbDis(), "exa", "servicios"])) {
+    const prisma = getPrisma(base);
+    const queryRaw = async (sql: string, ...params: unknown[]) => {
+      if (sql.includes("FROM tickets t")) return Number(params[0]) === ticket.id ? [{
+        Tic_Cod: ticket.id, Tic_Tem: "No guarda la factura", Tic_Des: "Reporte de Cliente Prueba al guardar",
+        Tic_Est: "1", Ase_Cod: 10, Creador_Nombre: "Cliente Prueba", Modulo: "Facturación",
+      }] : [];
+      if (sql.includes("FROM aud_ticket_diagnostico")) return params.join(":") === `${ticket.db}:${ticket.id}` ? [{ ...fila }] : [];
+      if (sql.includes("FROM aud_incidencias") && base === incidencia.db) return params[0] === incidencia.id ? [log] : [];
+      return [];
+    };
+    const executeRaw = async (sql: string, ...params: unknown[]) => {
+      if (!sql.includes("UPDATE aud_ticket_diagnostico")) return 1;
+      const where = (p: unknown[]) => p.slice(-2).join(":") === `${ticket.db}:${ticket.id}`;
+      if (!where(params)) return 0;
+      if (sql.includes("Dia_Propuesta_Url = 'pending', ")) {
+        if (fila.Dia_Propuesta_Url !== null) return 0;
+        const [proyecto, conLog, autor] = params as [string, number, string];
+        Object.assign(fila, { Dia_Propuesta_Url: "pending", Dia_Propuesta_Proyecto: proyecto, Dia_Propuesta_Con_Log: conLog,
+          Dia_Propuesta_Autor: autor, Dia_Propuesta_Texto: null, Dia_Propuesta_Error: null, Dia_Propuesta_Proveedor: null });
+      } else if (sql.includes("Dia_Propuesta_Proveedor = 'gemini'")) {
+        if (fila.Dia_Propuesta_Url !== null) return 0;
+        const [texto, proyecto, conLog, autor] = params as [string, string, number, string];
+        Object.assign(fila, { Dia_Propuesta_Texto: texto, Dia_Propuesta_Proveedor: "gemini", Dia_Propuesta_Proyecto: proyecto,
+          Dia_Propuesta_Con_Log: conLog, Dia_Propuesta_Autor: autor, Dia_Propuesta_Fecha: fecha });
+      } else if (sql.includes("SET Dia_Propuesta_Url = ?")) {
+        if (fila.Dia_Propuesta_Url !== "pending") return 0;
+        const [url, proveedor, texto, error] = params as [string | null, string, string | null, string | null];
+        Object.assign(fila, { Dia_Propuesta_Url: url, Dia_Propuesta_Proveedor: proveedor, Dia_Propuesta_Texto: texto,
+          Dia_Propuesta_Error: error, Dia_Propuesta_Fecha: fecha });
+      } else if (sql.includes("SET Dia_Propuesta_Url = NULL")) {
+        if (fila.Dia_Propuesta_Url !== "pending") return 0;
+        fila.Dia_Propuesta_Url = null;
+      }
+      return 1;
+    };
+    Object.defineProperties(prisma, {
+      $queryRawUnsafe: { value: queryRaw, configurable: true },
+      $executeRawUnsafe: { value: executeRaw, configurable: true },
+    });
+  }
+
+  let prompt = "";
+  let cursorBody: { name?: string; prompt?: { text?: string }; repos?: Array<{ url: string; startingRef: string }> } = {};
+  t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+    if (url.startsWith("https://api.cursor.com/")) {
+      cursorBody = JSON.parse(String(init.body));
+      return Response.json({ agent: { url: "https://cursor.com/agents/bc-123" } });
+    }
+    assert.match(url, /^https:\/\/generativelanguage\.googleapis\.com\//);
+    prompt = JSON.parse(String(init.body)).contents[0].parts[0].text;
+    return Response.json({ candidates: [{ content: { parts: [{ text: "Valida la fecha antes de guardar." }] } }] });
+  });
+
+  const inicial = await (await get(actor)).json();
+  assert.equal(inicial.puedeProponer, true);
+  assert.equal(inicial.proyectoSugerido, "erp");
+  assert.equal(inicial.proyectos.some((p: { id: string }) => p.id === "ofsercont"), false);
+  assert.equal((await (await get(sinCrear)).json()).puedeProponer, false);
+
+  assert.equal((await post(sinCrear, { action: "proponer", proveedor: "gemini", proyecto: "erp" })).status, 403);
+  assert.equal((await post(actor, { action: "proponer", proveedor: "otra", proyecto: "erp" })).status, 400);
+  assert.equal((await post(actor, { action: "proponer", proveedor: "gemini", proyecto: "ofsercont" })).status, 400);
+  assert.equal((await post(actor, { action: "analizar", proveedor: "cursor" })).status, 400);
+  // Antigravity es una opción válida; aquí está deshabilitado y lo dice sin tocar el diagnóstico.
+  process.env.ANTIGRAVITY_ENABLED = "false";
+  const agy = await post(actor, { action: "analizar", proveedor: "antigravity" });
+  assert.equal(agy.status, 503);
+  assert.match((await agy.json()).message, /Antigravity está deshabilitado/);
+  delete process.env.ANTIGRAVITY_ENABLED;
+
+  // Gestión sin repositorio en GitLab: se explica cómo seguir.
+  const sinRepo = await post(actor, { action: "proponer", proveedor: "codex", proyecto: "gestion" });
+  assert.equal(sinRepo.status, 409);
+  assert.match((await sinRepo.json()).message, /repositorio de GitLab/);
+
+  // Codex sin token de GitLab: no queda reservado.
+  const sinToken = await post(actor, { action: "proponer", proveedor: "codex", proyecto: "erp" });
+  assert.equal(sinToken.status, 409);
+  assert.match((await sinToken.json()).message, /token de GitLab/);
+  assert.equal(fila.Dia_Propuesta_Url, null);
+
+  // Gemini: solo texto, con el reporte redactado y el diagnóstico como guía.
+  const texto = await post(actor, { action: "proponer", proveedor: "gemini", proyecto: "erp" });
+  assert.equal(texto.status, 200);
+  const conTexto = (await texto.json()).diagnostico.propuesta;
+  assert.equal(conTexto.estado, "texto");
+  assert.match(conTexto.texto, /Valida la fecha/);
+  assert.equal(conTexto.proyecto, "ERP Exa Contable");
+  assert.match(prompt, /Diagnóstico previo con IA/);
+  assert.match(prompt, /Falta validar la fecha/);
+  assert.doesNotMatch(prompt, /Cliente Prueba/);
+
+  // Un diagnóstico hecho con el log vuelve restringida la propuesta aunque ya no haya vínculo.
+  Object.assign(fila, { Dia_Analisis_Con_Log: 1, Dia_Propuesta_Texto: null, Dia_Propuesta_Proveedor: null });
+  assert.equal((await post(actor, { action: "proponer", proveedor: "gemini", proyecto: "erp" })).status, 200);
+  assert.equal(fila.Dia_Propuesta_Con_Log, 1);
+  const sinAcceso = (await (await get(sinLog)).json()).diagnostico;
+  assert.equal(sinAcceso.propuesta, null);
+  assert.equal(sinAcceso.propuestaRestringida, true);
+  Object.assign(fila, { Dia_Analisis_Con_Log: 0 });
+
+  // La incidencia vinculada fija el proyecto aunque se elija otro.
+  fila.Inc_Db = incidencia.db;
+  fila.Inc_Cod = incidencia.id;
+  assert.equal((await (await get(actor)).json()).diagnostico.proyectoIncidencia.id, "despacho");
+  assert.equal((await post(sinLog, { action: "proponer", proveedor: "gemini", proyecto: "erp" })).status, 403);
+  process.env.CURSOR_API_KEY = "cursor-ficticio";
+  const cursor = await post(actor, { action: "proponer", proveedor: "cursor", proyecto: "erp" });
+  assert.equal(cursor.status, 200);
+  const enlace = (await cursor.json()).diagnostico.propuesta;
+  assert.equal(enlace.estado, "enlace");
+  assert.equal(enlace.url, "https://cursor.com/agents/bc-123");
+  assert.equal(enlace.proveedor, "cursor");
+  assert.equal(cursorBody.name, `Ticket EXA #${ticket.id}`);
+  assert.match(cursorBody.repos?.[0]?.url ?? "", /despacho-exa/);
+  assert.match(cursorBody.prompt?.text ?? "", /TypeError: x is undefined/);
+  assert.doesNotMatch(cursorBody.prompt?.text ?? "", /Cliente Prueba/);
+
+  // Una sola propuesta por ticket.
+  const repetida = await post(actor, { action: "proponer", proveedor: "gemini" });
+  assert.equal(repetida.status, 409);
+  fila.Dia_Propuesta_Url = "pending";
+  assert.match((await (await post(actor, { action: "proponer", proveedor: "codex" })).json()).message, /en curso/);
+
+  // Lo que usó el log no se muestra a quien no tiene acceso a Incidencias.
+  const restringido = (await (await get(sinLog)).json()).diagnostico;
+  assert.equal(restringido.propuesta, null);
+  assert.equal(restringido.propuestaRestringida, true);
 });

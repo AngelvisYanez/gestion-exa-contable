@@ -5,7 +5,14 @@ import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it, type TestContext } from "node:test";
-import { forgeDeRepo, generateWithClaudeCli, generateWithCodexCli, proponerCorreccionCodex, redactarDatosIncidencia } from "./codex-fallback";
+import {
+  forgeDeRepo,
+  generateWithAntigravityCli,
+  generateWithClaudeCli,
+  generateWithCodexCli,
+  proponerCorreccionCodex,
+  redactarDatosIncidencia,
+} from "./codex-fallback";
 
 const spawn = childProcess.spawn;
 const prompt = { system: "Sistema de prueba", user: "Incidencia de prueba" };
@@ -122,7 +129,7 @@ it("rechaza un directorio de producción antes de reservar", async (t) => {
   }), /fuera de \/var\/www/);
 });
 
-for (const agente of ["codex", "claude"] as const) it(`reserva y publica en segundo plano una rama para revisión (${agente})`, { timeout: 20_000 }, async (t) => {
+for (const agente of ["codex", "claude", "antigravity"] as const) it(`reserva y publica en segundo plano una rama para revisión (${agente})`, { timeout: 20_000 }, async (t) => {
   const root = await mkdtemp(join(tmpdir(), "codex-test-repos-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   setEnv(t, "CODEX_REPOS_DIR", root);
@@ -130,6 +137,8 @@ for (const agente of ["codex", "claude"] as const) it(`reserva y publica en segu
   setEnv(t, "CODEX_FALLBACK_ENABLED", "true");
   setEnv(t, "CLAUDE_BIN", "claude-falso");
   setEnv(t, "CLAUDE_ENABLED", "true");
+  setEnv(t, "AGY_BIN", "agy-falso");
+  setEnv(t, "ANTIGRAVITY_ENABLED", "true");
   setEnv(t, "GITLAB_TOKEN", "token-ficticio");
   setEnv(t, "CODEX_TIMEOUT_MS", "120000");
   const commands: string[] = [];
@@ -151,6 +160,18 @@ for (const agente of ["codex", "claude"] as const) it(`reserva y publica en segu
       assert.equal(args[args.indexOf("--tools") + 1], "Read,Edit,Write,Glob,Grep,Bash");
       assert.equal(options.env?.GIT_CONFIG_VALUE_0, undefined);
       script = 'const fs = require("node:fs"); fs.readFileSync(0); fs.writeFileSync("archivo.php", "<?php"); process.stdout.write("/merge\\nReparación mínima");';
+      return spawn(process.execPath, ["-e", script], options);
+    }
+    if (bin === "agy-falso") {
+      assert.equal(agente, "antigravity");
+      assert.equal(args[args.indexOf("--mode") + 1], "accept-edits");
+      assert.ok(args.includes("--sandbox") && args.includes("--no-server"));
+      const settings = JSON.parse(args[args.indexOf("--settings") + 1]);
+      assert.equal(settings.toolPermission, "strict");
+      assert.deepEqual(settings.permissions.allow, ["command(php -l)"]);
+      assert.match(args.at(-1) ?? "", /^-p=Corrige la incidencia EXA #48 /);
+      assert.equal(options.env?.GIT_CONFIG_VALUE_0, undefined);
+      script = 'const fs = require("node:fs"); fs.writeFileSync("archivo.php", "<?php"); process.stdout.write("/merge\\nReparación mínima");';
       return spawn(process.execPath, ["-e", script], options);
     }
     if (bin === "php") {
@@ -353,4 +374,90 @@ it("si GitLab no entrega el código, explica el fallo sin jerga de git", { timeo
   const motivo = await fallo.promise;
   assert.match(motivo, /No se pudo descargar el código de ERP Exa Contable desde GitLab/);
   assert.doesNotMatch(motivo, /código 128|Git \(/);
+});
+
+it("Antigravity no edita un repositorio que trae configuración de agentes", { timeout: 20_000 }, async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "codex-test-repos-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  setEnv(t, "CODEX_REPOS_DIR", root);
+  setEnv(t, "AGY_BIN", "agy-falso");
+  setEnv(t, "ANTIGRAVITY_ENABLED", "true");
+  setEnv(t, "GITLAB_TOKEN", "token-ficticio");
+  let branch = "";
+  t.mock.method(childProcess, "spawn", (bin: string, args: string[], options: SpawnOptions) => {
+    assert.notEqual(bin, "agy-falso", "no debe ejecutar agy");
+    let script = "";
+    if (args.includes("clone")) script = "require('node:fs').mkdirSync(process.argv[1]);";
+    if (args.includes("worktree") && args.includes("-b")) {
+      branch = args[args.indexOf("-b") + 1];
+      const tree = JSON.stringify(args.at(-2));
+      script = `require('node:fs').mkdirSync(require('node:path').join(${tree}, '.agents'), { recursive: true });`;
+    }
+    if (args.includes("rev-parse")) script = "console.log('revision-base')";
+    return spawn(process.execPath, ["-e", script, "--", args.at(-1) || ""], options);
+  });
+  const done = Promise.withResolvers<string>();
+  await proponerCorreccionCodex({
+    proyecto: "erp", repo: "https://gitlab.com/eniebla/exa", startingRef: "version_newphp8",
+    incCod: 70, evidencia: "log",
+    reservar: async () => {},
+    completar: async () => done.reject(new Error("No debe completar")),
+    fallar: async (reason) => done.resolve(reason),
+  }, "antigravity");
+  assert.match(await done.promise, /configuración de agentes \(\.agents\)/);
+  assert.ok(branch);
+});
+
+function fakeAgy(t: TestContext, script: string) {
+  setEnv(t, "AGY_BIN", "agy-falso");
+  setEnv(t, "ANTIGRAVITY_ENABLED", "true");
+  setEnv(t, "CODEX_TIMEOUT_MS", "120000");
+  const calls: Array<{ args: string[]; env: NodeJS.ProcessEnv | undefined }> = [];
+  t.mock.method(childProcess, "spawn", (bin: string, args: string[], options: SpawnOptions) => {
+    assert.equal(bin, "agy-falso");
+    calls.push({ args, env: options.env });
+    return spawn(process.execPath, ["-e", script, "--", args.at(-1) ?? ""], options);
+  });
+  return calls;
+}
+
+it("Antigravity analiza con su sesión, sin comandos, sin heredar permisos y sin secretos", async (t) => {
+  const calls = fakeAgy(t, `
+    for (const name of ["GITLAB_TOKEN", "GEMINI_API_KEY", "DATABASE_URL", "CURSOR_API_KEY"]) {
+      if (process.env[name]) process.exit(7);
+    }
+    const prompt = process.argv.at(-1);
+    if (!prompt.startsWith("-p=") || !prompt.includes("Incidencia de prueba") || !prompt.includes("No ejecutes comandos")) process.exit(8);
+    console.log("  análisis de Antigravity  ");
+  `);
+  for (const name of ["GITLAB_TOKEN", "GEMINI_API_KEY", "DATABASE_URL", "CURSOR_API_KEY"]) setEnv(t, name, `valor-${name}`);
+  assert.deepEqual(await generateWithAntigravityCli(prompt), { ok: true, text: "análisis de Antigravity", model: "Antigravity (Gemini)" });
+  const { args, env } = calls[0];
+  assert.ok(!args.includes("--mode"), "sin modo plan ni edición");
+  assert.ok(args.includes("--sandbox") && args.includes("--no-server") && args.includes("--disable-slash-commands"));
+  const settings = JSON.parse(args[args.indexOf("--settings") + 1]);
+  assert.equal(settings.toolPermission, "strict");
+  assert.equal(settings.allowNonWorkspaceAccess, false);
+  assert.deepEqual(settings.permissions, { allow: [], deny: ["command(*)"] });
+  assert.match(args[args.indexOf("--print-timeout") + 1], /^\d+s$/);
+  assert.equal(env?.AGY_CLI_DISABLE_AUTO_UPDATE, "1");
+});
+
+it("Antigravity informa el cupo agotado y la sesión sin iniciar", async (t) => {
+  fakeAgy(t, `
+    console.error('AGY_ERROR: {"short_error":"RESOURCE_EXHAUSTED (code 429): Individual quota reached.","error_code":429}');
+    process.exit(3);
+  `);
+  const cupo = await generateWithAntigravityCli(prompt);
+  assert.match(cupo.ok ? "" : cupo.error, /Antigravity alcanzó su límite de uso/);
+  t.mock.restoreAll();
+  fakeAgy(t, "console.error('Error: not signed in. Run agy login.'); process.exit(1);");
+  const sesion = await generateWithAntigravityCli(prompt);
+  assert.match(sesion.ok ? "" : sesion.error, /agy login --no-browser/);
+});
+
+it("Antigravity se puede deshabilitar", async (t) => {
+  setEnv(t, "ANTIGRAVITY_ENABLED", "false");
+  const result = await generateWithAntigravityCli(prompt);
+  assert.match(result.ok ? "" : result.error, /deshabilitado/);
 });

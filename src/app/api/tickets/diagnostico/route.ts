@@ -2,10 +2,19 @@ import { NextRequest, NextResponse } from "next/server";
 import { getSessionFromRequest } from "@/lib/auth/session";
 import { hasRolePermission } from "@/lib/auth/role-permissions";
 import { allowedDatabases, resolveTicketDatabaseIds } from "@/lib/db";
-import { buscarIncidenciasParaTicket } from "@/lib/incidencias";
+import {
+  buscarIncidenciasParaTicket,
+  IA_ANALISIS,
+  IA_PROPUESTA,
+  proyectosActivos,
+  type IaAnalisisProveedor,
+  type IaPropuestaProveedor,
+} from "@/lib/incidencias";
 import {
   generarDiagnosticoTicket,
   leerDiagnosticoTicket,
+  proponerCorreccionTicket,
+  proyectoSugeridoTicket,
   TicketDiagnosticoError,
   vincularIncidenciaTicket,
 } from "@/lib/ticket-diagnostico";
@@ -50,6 +59,8 @@ async function acceso(req: NextRequest, db: unknown, id: unknown, mios = false, 
     verIncidencias,
     puedeVincular: puedeAvanzar && verIncidencias && (propio || actor.role === "manager"),
     puedeAnalizar: puedeAvanzar && propio,
+    // Igual que en Incidencias: abrir ramas y Merge Requests exige además crear tareas.
+    puedeProponer: puedeAvanzar && propio && hasRolePermission(actor, "tareas.crear"),
   };
 }
 
@@ -76,6 +87,9 @@ export async function GET(req: NextRequest) {
       diagnostico: await leerDiagnosticoTicket(ctx.identidad, ctx.verIncidencias),
       puedeAnalizar: ctx.puedeAnalizar,
       puedeVincular: ctx.puedeVincular,
+      puedeProponer: ctx.puedeProponer,
+      proyectos: ctx.puedeProponer ? proyectosActivos() : [],
+      proyectoSugerido: ctx.puedeProponer ? proyectoSugeridoTicket(ctx.identidad.db) : null,
     });
   } catch (cause) {
     return responderError(cause);
@@ -91,7 +105,20 @@ export async function POST(req: NextRequest) {
 
     if (body.action === "analizar") {
       if (!ctx.puedeAnalizar) return error("El ticket debe estar asignado a ti para analizarlo.", 403);
-      await generarDiagnosticoTicket(ctx.identidad, ctx.ticket, ctx.actor, ctx.verIncidencias);
+      const proveedor = body.proveedor ?? "auto";
+      if (!IA_ANALISIS.includes(proveedor)) return error("Proveedor de análisis no válido.", 400);
+      await generarDiagnosticoTicket(ctx.identidad, ctx.ticket, ctx.actor, ctx.verIncidencias, proveedor as IaAnalisisProveedor);
+    } else if (body.action === "proponer") {
+      if (!ctx.puedeProponer) {
+        return error("Para proponer una corrección, el ticket debe estar asignado a ti y tu rol debe poder crear tareas.", 403);
+      }
+      const proveedor = body.proveedor ?? "auto";
+      if (!IA_PROPUESTA.includes(proveedor)) return error("Proveedor de corrección no válido.", 400);
+      if (body.proyecto !== undefined && !proyectosActivos().some((p) => p.id === body.proyecto)) {
+        return error("Proyecto no válido.", 400);
+      }
+      await proponerCorreccionTicket(ctx.identidad, ctx.ticket, ctx.actor, ctx.verIncidencias,
+        proveedor as IaPropuestaProveedor, body.proyecto);
     } else if (body.action === "vincular") {
       if (!ctx.puedeVincular) return error("Tu rol no puede vincular incidencias a este ticket.", 403);
       if (body.incidencia === null) {

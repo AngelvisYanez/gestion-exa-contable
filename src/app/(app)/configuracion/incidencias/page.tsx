@@ -93,6 +93,9 @@ const etiquetasEvento: Record<string, string> = {
   claude: "Solicitud a Claude",
   claude_mr: "Merge Request creado por Claude",
   claude_error: "Error de Claude",
+  antigravity: "Solicitud a Antigravity (Gemini)",
+  antigravity_mr: "Merge Request creado por Antigravity (Gemini)",
+  antigravity_error: "Error de Antigravity (Gemini)",
   mr: "MR registrado manualmente",
   despliegue: "Despliegue registrado manualmente",
 };
@@ -100,6 +103,7 @@ const etiquetasEvento: Record<string, string> = {
 function etiquetaEvento(evento: IncidenciaEvento) {
   if (evento.Eve_Tipo === "analisis_ia" && /codex/i.test(evento.Eve_Referencia || "")) return "Análisis con ChatGPT (Codex)";
   if (evento.Eve_Tipo === "analisis_ia" && /claude/i.test(evento.Eve_Referencia || "")) return "Análisis con Claude";
+  if (evento.Eve_Tipo === "analisis_ia" && /antigravity/i.test(evento.Eve_Referencia || "")) return "Análisis con Antigravity (Gemini)";
   return etiquetasEvento[evento.Eve_Tipo] || evento.Eve_Tipo;
 }
 
@@ -175,6 +179,10 @@ const PROYECTOS_POR_DEFECTO: ProyectoOpcion[] = [
   { id: "gestion", label: "Gestión EXA" },
   { id: "ati", label: "ATI EXA" },
 ];
+
+const NOMBRE_AGENTE_UI: Record<string, string> = {
+  codex: "ChatGPT (Codex)", claude: "Claude", antigravity: "Antigravity (Gemini)",
+};
 
 function etiquetaEnlacePropuesta(url: string) {
   return url.startsWith("https://gitlab.com/") ? "Abrir Merge Request en GitLab" : "Abrir propuesta en Cursor";
@@ -296,8 +304,8 @@ export default function IncidenciasPage() {
   const [hitoSaving, setHitoSaving] = useState(false);
   const [hitoError, setHitoError] = useState("");
   const [analisis, setAnalisis] = useState<{ texto: string; proveedor: string; respaldo: boolean } | null>(null);
-  const [iaAnalisis, setIaAnalisis] = useState<"auto" | "gemini" | "codex" | "claude">("auto");
-  const [iaPropuesta, setIaPropuesta] = useState<"auto" | "cursor" | "codex" | "claude" | "gemini">("auto");
+  const [iaAnalisis, setIaAnalisis] = useState<"auto" | "gemini" | "codex" | "claude" | "antigravity">("auto");
+  const [iaPropuesta, setIaPropuesta] = useState<"auto" | "cursor" | "codex" | "claude" | "antigravity" | "gemini">("auto");
   const [propuestaGemini, setPropuestaGemini] = useState<string | null>(null);
   const [detalleTab, setDetalleTab] = useState<DetalleTab>("resumen");
   const [analisisError, setAnalisisError] = useState("");
@@ -334,7 +342,9 @@ export default function IncidenciasPage() {
             setRows((current) => current.map((inc) => inc.Inc_Cod === detalleCod ? { ...inc, Inc_Cursor_Url: url } : inc));
             // La propuesta termina en segundo plano: si no dejó enlace, mostrar el motivo registrado.
             const ultimo = (data.eventos as IncidenciaEvento[] | undefined)?.[0];
-            const quien: Record<string, string> = { codex_error: "ChatGPT (Codex)", claude_error: "Claude", cursor_error: "Cursor" };
+            const quien: Record<string, string> = {
+              codex_error: "ChatGPT (Codex)", claude_error: "Claude", antigravity_error: "Antigravity (Gemini)", cursor_error: "Cursor",
+            };
             if (!url && ultimo && quien[ultimo.Eve_Tipo]) {
               setCursorError(`${quien[ultimo.Eve_Tipo]} no pudo crear la propuesta: ${ultimo.Eve_Detalle || "motivo desconocido"}`);
             }
@@ -1208,7 +1218,7 @@ export default function IncidenciasPage() {
                           <h3 className="text-sm font-semibold">Analizar el error</h3>
                           <p className="text-xs text-muted-foreground">
                             Explica la causa probable y cómo verificarla. No modifica código.
-                            Automático prueba Gemini, luego ChatGPT y luego Claude.
+                            Automático prueba Gemini, luego ChatGPT, Claude y Antigravity si están activos en el servidor.
                           </p>
                         </div>
                         <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
@@ -1224,6 +1234,7 @@ export default function IncidenciasPage() {
                               <option value="gemini">Gemini</option>
                               <option value="codex">ChatGPT (Codex)</option>
                               <option value="claude">Claude</option>
+                              <option value="antigravity">Antigravity (Gemini)</option>
                             </Select>
                           </div>
                           <Button type="button" disabled={analizando} onClick={() => void analizar(detail)} className="sm:w-auto">
@@ -1237,7 +1248,7 @@ export default function IncidenciasPage() {
                           <TextoIA
                             titulo={analisis.proveedor === "gemini"
                               ? "Análisis de Gemini"
-                              : `Análisis de ${analisis.proveedor === "claude" ? "Claude" : "ChatGPT (Codex)"}${analisis.respaldo ? ", respaldo de Gemini" : ""}`}
+                              : `Análisis de ${NOMBRE_AGENTE_UI[analisis.proveedor] ?? "ChatGPT (Codex)"}${analisis.respaldo ? ", respaldo de Gemini" : ""}`}
                             texto={analisis.texto}
                             tono="blue"
                           />
@@ -1253,7 +1264,9 @@ export default function IncidenciasPage() {
                               className="shrink-0"
                               onClick={() => {
                                 // Misma IA que analizó, si también sabe editar el repositorio.
-                                if (analisis.proveedor === "claude" || analisis.proveedor === "codex") setIaPropuesta(analisis.proveedor);
+                                if (analisis.proveedor === "claude" || analisis.proveedor === "codex" || analisis.proveedor === "antigravity") {
+                                  setIaPropuesta(analisis.proveedor);
+                                }
                                 setCursorError("");
                                 setCursorConfirm(true);
                                 seccionPropuesta.current?.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -1272,7 +1285,7 @@ export default function IncidenciasPage() {
                         <div>
                           <h3 className="text-sm font-semibold">Proponer corrección</h3>
                           <p className="text-xs text-muted-foreground">
-                            Cursor, ChatGPT y Claude crean una rama para revisión humana. Gemini solo sugiere el cambio en texto.
+                            Cursor, ChatGPT, Claude y Antigravity crean una rama para revisión humana. Gemini solo sugiere el cambio en texto.
                             Si ya analizaste la incidencia, el análisis se envía como guía.
                             La aplicación nunca fusiona ni despliega la propuesta.
                           </p>
@@ -1302,6 +1315,7 @@ export default function IncidenciasPage() {
                                   <option value="cursor">Cursor</option>
                                   <option value="codex">ChatGPT (Codex)</option>
                                   <option value="claude">Claude</option>
+                                  <option value="antigravity">Antigravity (Gemini)</option>
                                   <option value="gemini">Gemini (solo texto)</option>
                                 </Select>
                               </div>
@@ -1324,8 +1338,8 @@ export default function IncidenciasPage() {
                               <p className="rounded-lg bg-muted/50 p-2 text-xs text-muted-foreground">
                                 {iaPropuesta === "cursor"
                                   ? "Cursor abrirá un agente que propone la corrección en una rama nueva."
-                                  : iaPropuesta === "codex" || iaPropuesta === "claude"
-                                    ? `${iaPropuesta === "claude" ? "Claude" : "ChatGPT (Codex)"} creará una rama y un Merge Request en GitLab.`
+                                  : iaPropuesta === "codex" || iaPropuesta === "claude" || iaPropuesta === "antigravity"
+                                    ? `${NOMBRE_AGENTE_UI[iaPropuesta]} creará una rama y un Merge Request en GitLab.`
                                     : `Se intentará con Cursor. Si no está disponible, ChatGPT (Codex) creará una rama y un Merge Request en GitLab.`}
                                 {" "}Pulsa «Autorizar propuesta» para continuar.
                               </p>
