@@ -81,6 +81,7 @@ export async function POST(req: NextRequest) {
       accion,
       categoria: parsed.data.categoria,
       usuCod: session.usuCod,
+      proveedor: parsed.data.proveedor,
     });
     const vista = await vistaAgenteTicket(parsed.data.Db_Origen, parsed.data.Tic_Cod);
     return NextResponse.json({

@@ -54,6 +54,19 @@ it("impide lanzar acciones de código a quien no administra configuración", asy
   assert.equal(res.status, 403);
 });
 
+it("solo acepta las IA de Incidencias para el agente de código", async () => {
+  const developer = await session("developer");
+  const res = await POST(
+    request("/api/tickets/agente", developer, {
+      Tic_Cod: 1,
+      Db_Origen: "exa",
+      action: "lanzar_agente_codigo",
+      proveedor: "otra",
+    })
+  );
+  assert.equal(res.status, 400);
+});
+
 it("deja el cron del agente fuera de la sesión y lo protege con CRON_SECRET", async () => {
   const previous = process.env.CRON_SECRET;
   process.env.CRON_SECRET = "secreto-prueba";

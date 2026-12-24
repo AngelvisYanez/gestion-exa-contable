@@ -1760,12 +1760,13 @@ Trabaja solo en una rama nueva. Agrega pruebas pertinentes y abre un PR para rev
         signal,
       });
       if (!response.ok) {
-        void response.body?.cancel().catch(() => {});
+        const cuerpo = await response.json().catch(() => null) as { error?: { code?: unknown } } | null;
+        const codigo = String(cuerpo?.error?.code ?? "");
         const st = response.status;
         motivo = st === 401 || st === 403
           ? "Cursor rechazó la clave de API configurada en el servidor"
-          : st === 402 || st === 429
-            ? "Cursor alcanzó el límite de uso de la cuenta"
+          : st === 402 || st === 429 || /usage_limit|quota|on[-_]?demand/i.test(codigo)
+            ? "Cursor alcanzó el límite de uso de la cuenta (requiere activar el uso bajo demanda en Cursor)"
             : st >= 500
               ? "Cursor no está disponible en este momento"
               : `Cursor rechazó la solicitud (HTTP ${st})`;

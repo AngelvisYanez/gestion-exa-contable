@@ -12,7 +12,7 @@ export function detectarOrigenTicket(dbOrigen: string | null | undefined): Ticke
 export function repoParaOrigen(
   origen: TicketAgenteOrigen,
   overrideRef?: string | null
-): { url: string; startingRef: string; proyecto: "ofsercont" | "relavera" } {
+): { url: string; startingRef: string; proyecto: "erp" | "relavera" } {
   const ref = String(overrideRef || "").trim();
   if (origen === "exa-relavera") {
     return {
@@ -21,9 +21,11 @@ export function repoParaOrigen(
       startingRef: ref || (process.env.EXA_RELAVERA_CURSOR_REF || "desarrollo").trim(),
     };
   }
+  // Los tickets de EXA/Servicios son del ERP de producción (erp.exacontable.com), igual que en Incidencias:
+  // exa-ofsercont en la rama server_php8, configurable con EXA_ERP_REPO y EXA_ERP_CURSOR_REF.
   return {
-    proyecto: "ofsercont",
-    url: (process.env.EXA_OFSERCONT_REPO || "https://gitlab.com/exacontable/exa-ofsercont").trim(),
-    startingRef: ref || (process.env.EXA_OFSERCONT_CURSOR_REF || "copia_server").trim(),
+    proyecto: "erp",
+    url: (process.env.EXA_ERP_REPO || "https://gitlab.com/exacontable/exa-ofsercont").trim(),
+    startingRef: ref || (process.env.EXA_ERP_CURSOR_REF || "server_php8").trim(),
   };
 }

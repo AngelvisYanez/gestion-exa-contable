@@ -62,6 +62,24 @@ type Vista = {
   puedeCodigo?: boolean;
 };
 
+type IaCodigo = "auto" | "cursor" | "codex" | "claude" | "antigravity" | "gemini";
+type AccionCodigo = "lanzar_agente_codigo" | "resolver_automaticamente";
+const NOMBRE_IA: Record<IaCodigo, string> = {
+  auto: "Automático", cursor: "Cursor", codex: "ChatGPT (Codex)", claude: "Claude",
+  antigravity: "Antigravity (Gemini)", gemini: "Gemini",
+};
+
+function avisoIa(ia: IaCodigo) {
+  if (ia === "gemini") return "Gemini solo sugiere el cambio en texto; no crea rama ni Merge Request.";
+  if (ia === "cursor") return "Cursor abrirá un agente que propone la corrección en una rama nueva.";
+  if (ia === "auto") return "Se intentará con Cursor. Si no está disponible, ChatGPT (Codex) creará una rama y un Merge Request en GitLab.";
+  return `${NOMBRE_IA[ia]} creará una rama y un Merge Request en GitLab. Trabaja en segundo plano; el enlace aparecerá aquí.`;
+}
+
+function etiquetaEnlace(url: string) {
+  return url.startsWith("https://gitlab.com/") ? "Abrir Merge Request en GitLab" : "Abrir agente de Cursor";
+}
+
 function waLabel(estado: string | null | undefined) {
   if (estado === "enviado") return "Enviado";
   if (estado === "pendiente") return "Pendiente";
@@ -82,10 +100,12 @@ export function TicketAgentePanel({
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const [copiado, setCopiado] = useState(false);
+  const [iaCodigo, setIaCodigo] = useState<IaCodigo>("auto");
+  const [confirmar, setConfirmar] = useState<AccionCodigo | null>(null);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (silencioso = false) => {
     if (!ticCod || !dbOrigen) return;
-    setLoading(true);
+    if (!silencioso) setLoading(true);
     setError("");
     try {
       const sp = new URLSearchParams({ Tic_Cod: String(ticCod), Db_Origen: dbOrigen });
@@ -94,16 +114,35 @@ export function TicketAgentePanel({
       if (!res.ok || data.success === false) throw new Error(data.message || "No se pudo cargar el agente");
       setVista(data);
     } catch (e) {
+      if (silencioso) return;
       setError(e instanceof Error ? e.message : "Error cargando el agente");
       setVista(null);
     } finally {
-      setLoading(false);
+      if (!silencioso) setLoading(false);
     }
   }, [ticCod, dbOrigen]);
 
   useEffect(() => {
     void load();
   }, [load]);
+
+  // ChatGPT, Claude y Antigravity trabajan en segundo plano: consultar hasta que dejen enlace o error.
+  const enCurso = Boolean(vista?.ejecuciones.some((e) => e.Eje_Estado === "en_curso"));
+  useEffect(() => {
+    if (!enCurso) return;
+    const timer = setTimeout(() => void load(true), 4000);
+    return () => clearTimeout(timer);
+  }, [enCurso, vista, load]);
+
+  function pedirCodigo(action: AccionCodigo) {
+    if (confirmar === action || iaCodigo === "gemini") {
+      setConfirmar(null);
+      void correr(action, { proveedor: iaCodigo });
+    } else {
+      setError("");
+      setConfirmar(action);
+    }
+  }
 
   async function correr(action: string, extra: Record<string, unknown> = {}) {
     setBusy(action);
@@ -166,10 +205,9 @@ export function TicketAgentePanel({
                 {` · certeza ${Math.round((vista.clasificacion.confianza || 0) * 100)}%`}
               </p>
             ) : null}
-            {!vista.env.gemini || !vista.env.cursor || !vista.env.waha ? (
+            {!vista.env.gemini || !vista.env.waha ? (
               <p className="break-words text-sm text-muted-foreground">
                 {!vista.env.gemini ? "Falta GEMINI_API_KEY. " : ""}
-                {!vista.env.cursor ? "Falta CURSOR_API_KEY. " : ""}
                 {!vista.env.waha ? "Falta WAHA_API_KEY. " : ""}
                 El resto del ticket sigue disponible.
               </p>
@@ -200,20 +238,25 @@ export function TicketAgentePanel({
                       </Button>
                     ) : null}
                     {accionesCodigo.includes("lanzar_agente_codigo") && vista.puedeCodigo ? (
-                      <Button type="button" size="sm" variant="outline" disabled={Boolean(busy)} onClick={() => void correr("lanzar_agente_codigo")}>
-                        Lanzar agente de código
+                      <Button type="button" size="sm" variant={confirmar === "lanzar_agente_codigo" ? "default" : "outline"}
+                        disabled={Boolean(busy)} onClick={() => pedirCodigo("lanzar_agente_codigo")}>
+                        {busy === "lanzar_agente_codigo" ? <Loader2 className="size-4 animate-spin" /> : null}
+                        {confirmar === "lanzar_agente_codigo" ? "Autorizar agente de código" : "Lanzar agente de código"}
                       </Button>
                     ) : null}
                     {accionesCodigo.includes("resolver_automaticamente") && vista.puedeCodigo ? (
-                      <Button type="button" size="sm" disabled={Boolean(busy)} onClick={() => void correr("resolver_automaticamente")}>
-                        Resolver automáticamente
+                      <Button type="button" size="sm" disabled={Boolean(busy)} onClick={() => pedirCodigo("resolver_automaticamente")}>
+                        {busy === "resolver_automaticamente" ? <Loader2 className="size-4 animate-spin" /> : null}
+                        {confirmar === "resolver_automaticamente" ? "Autorizar resolución" : "Resolver automáticamente"}
                       </Button>
                     ) : null}
                   </>
                 )}
                 {vista.puedeCodigo && esGuia ? (
-                  <Button type="button" size="sm" variant="outline" disabled={Boolean(busy)} onClick={() => void correr("lanzar_agente_codigo")}>
-                    Forzar agente de código
+                  <Button type="button" size="sm" variant={confirmar === "lanzar_agente_codigo" ? "default" : "outline"}
+                    disabled={Boolean(busy)} onClick={() => pedirCodigo("lanzar_agente_codigo")}>
+                    {busy === "lanzar_agente_codigo" ? <Loader2 className="size-4 animate-spin" /> : null}
+                    {confirmar === "lanzar_agente_codigo" ? "Autorizar agente de código" : "Forzar agente de código"}
                   </Button>
                 ) : null}
                 <Button type="button" size="sm" variant="ghost" disabled={Boolean(busy)} onClick={() => void correr("reenviar_whatsapp")}>
@@ -224,6 +267,38 @@ export function TicketAgentePanel({
                   <Button type="button" size="sm" variant="ghost" disabled={Boolean(busy)} onClick={() => void correr("enviar_guia_cliente")}>
                     Enviar guía al cliente
                   </Button>
+                ) : null}
+              </div>
+            ) : null}
+            {vista.regla && vista.puedeCodigo ? (
+              <div className="space-y-2 rounded-lg bg-muted/40 p-3">
+                <label className="grid max-w-xs gap-1 text-xs font-medium">
+                  IA para el agente de código
+                  <select
+                    className="h-9 w-full rounded-md border border-input bg-background px-2 text-sm"
+                    value={iaCodigo}
+                    disabled={Boolean(busy)}
+                    onChange={(e) => { setIaCodigo(e.target.value as IaCodigo); setConfirmar(null); }}
+                  >
+                    <option value="auto">Automático (Cursor → ChatGPT)</option>
+                    <option value="cursor">Cursor</option>
+                    <option value="codex">ChatGPT (Codex)</option>
+                    <option value="claude">Claude</option>
+                    <option value="antigravity">Antigravity (Gemini)</option>
+                    <option value="gemini">Gemini (solo texto)</option>
+                  </select>
+                </label>
+                <p className="text-xs text-muted-foreground">
+                  {confirmar ? `${avisoIa(iaCodigo)} Pulsa «Autorizar» para continuar.` : avisoIa(iaCodigo)}
+                  {" "}La aplicación nunca fusiona ni despliega la propuesta.
+                </p>
+                {confirmar ? (
+                  <Button type="button" size="sm" variant="ghost" onClick={() => setConfirmar(null)}>Cancelar</Button>
+                ) : null}
+                {enCurso ? (
+                  <p role="status" className="flex items-center gap-2 text-xs text-muted-foreground">
+                    <Loader2 className="size-3.5 animate-spin" /> Agente de código en curso…
+                  </p>
                 ) : null}
               </div>
             ) : null}
@@ -291,7 +366,7 @@ export function TicketAgentePanel({
                   rel="noreferrer"
                   className="inline-flex items-center gap-1.5 text-sm font-semibold text-brand-navy underline-offset-2 hover:underline"
                 >
-                  Abrir agente de código <ExternalLink className="size-3.5" />
+                  {etiquetaEnlace(vista.ultimoCursorUrl)} <ExternalLink className="size-3.5" />
                 </a>
               ) : null}
             </section>

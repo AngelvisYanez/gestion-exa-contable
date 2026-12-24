@@ -39,17 +39,19 @@ describe("origen y matching de reglas del agente de tickets", () => {
   });
 
   it("elige el repositorio y la rama según el origen, con override de ref", () => {
-    const prevOfs = process.env.EXA_OFSERCONT_CURSOR_REF;
+    const prevOfs = process.env.EXA_ERP_CURSOR_REF;
     const prevRel = process.env.EXA_RELAVERA_CURSOR_REF;
-    process.env.EXA_OFSERCONT_CURSOR_REF = "copia_server";
+    delete process.env.EXA_ERP_CURSOR_REF;
     process.env.EXA_RELAVERA_CURSOR_REF = "desarrollo";
     try {
-      assert.equal(repoParaOrigen("exa-ofsercont").startingRef, "copia_server");
+      // Los tickets de EXA/Servicios van al ERP de producción, como en Incidencias.
+      assert.equal(repoParaOrigen("exa-ofsercont").startingRef, "server_php8");
+      assert.equal(repoParaOrigen("exa-ofsercont").proyecto, "erp");
       assert.equal(repoParaOrigen("exa-relavera").startingRef, "desarrollo");
       assert.equal(repoParaOrigen("exa-relavera", "version_newphp8").startingRef, "version_newphp8");
     } finally {
-      if (prevOfs === undefined) delete process.env.EXA_OFSERCONT_CURSOR_REF;
-      else process.env.EXA_OFSERCONT_CURSOR_REF = prevOfs;
+      if (prevOfs === undefined) delete process.env.EXA_ERP_CURSOR_REF;
+      else process.env.EXA_ERP_CURSOR_REF = prevOfs;
       if (prevRel === undefined) delete process.env.EXA_RELAVERA_CURSOR_REF;
       else process.env.EXA_RELAVERA_CURSOR_REF = prevRel;
     }

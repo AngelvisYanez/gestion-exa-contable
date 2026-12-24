@@ -70,6 +70,8 @@ export const ticketAgenteReglaPatchSchema = ticketAgenteReglaObjectSchema
 export const ticketAgenteAccionSchema = z.object({
   Tic_Cod: z.number().int().positive(),
   Db_Origen: z.string().trim().min(1).max(40),
+  /** IA para las acciones de código, igual que en Incidencias. */
+  proveedor: z.enum(["auto", "cursor", "codex", "claude", "antigravity", "gemini"]).optional(),
   action: z.enum([
     "plantear_solucion",
     "lanzar_agente_codigo",
