@@ -72,12 +72,13 @@ export default function TareasPage() {
   const [filtroEstado, setFiltroEstado] = useState("todos");
   const [filtroUsuario, setFiltroUsuario] = useState("");
   const [filtroPlazo, setFiltroPlazo] = useState("todos");
+  const [filtroProyecto, setFiltroProyecto] = useState<"todos" | "sin" | TareaProyecto>("todos");
   const [q, setQ] = useState("");
   const [rango, setRango] = useState<DateRangeValue>(() => rangoTicketsPreset("hoy"));
   const [todasLasFechas, setTodasLasFechas] = useState(true);
   const [viewMode, setViewMode] = useState<ListViewMode>("kanban");
   const displayMode = useResponsiveListView(viewMode);
-  const pager = usePagination(tareas, { resetKey: `${filtroEstado}|${filtroUsuario}|${filtroPlazo}|${q}|${todasLasFechas ? "todas" : `${rango.desde}|${rango.hasta}`}` });
+  const pager = usePagination(tareas, { resetKey: `${filtroEstado}|${filtroUsuario}|${filtroPlazo}|${filtroProyecto}|${q}|${todasLasFechas ? "todas" : `${rango.desde}|${rango.hasta}`}` });
 
   const [formOpen, setFormOpen] = useState(false);
   const [formTitulo, setFormTitulo] = useState("");
@@ -158,7 +159,7 @@ export default function TareasPage() {
       const fechas = todasLasFechas
         ? ""
         : `&desde=${encodeURIComponent(rango.desde)}&hasta=${encodeURIComponent(rango.hasta)}`;
-      const url = `/api/tareas?Ses_Dat_Dis=${encodeURIComponent(db)}&Emp_Cod=${empCod}&estado=${encodeURIComponent(filtroEstado)}&plazo=${encodeURIComponent(filtroPlazo)}&Per_Cod=${encodeURIComponent(filtroUsuario)}&q=${encodeURIComponent(q)}${fechas}`;
+      const url = `/api/tareas?Ses_Dat_Dis=${encodeURIComponent(db)}&Emp_Cod=${empCod}&estado=${encodeURIComponent(filtroEstado)}&plazo=${encodeURIComponent(filtroPlazo)}&proyecto=${encodeURIComponent(filtroProyecto)}&Per_Cod=${encodeURIComponent(filtroUsuario)}&q=${encodeURIComponent(q)}${fechas}`;
       const res = await fetch(url);
       const j = await res.json();
       if (!j.success) throw new Error(j.message || "Error al cargar tareas");
@@ -168,7 +169,7 @@ export default function TareasPage() {
     } finally {
       if (request === loadRequest.current) setLoading(false);
     }
-  }, [db, empCod, filtroEstado, filtroPlazo, filtroUsuario, q, todasLasFechas, rango]);
+  }, [db, empCod, filtroEstado, filtroPlazo, filtroProyecto, filtroUsuario, q, todasLasFechas, rango]);
 
   useEffect(() => {
     void loadTareas();
@@ -367,6 +368,30 @@ export default function TareasPage() {
             <option value="Standby">Standby (en pausa)</option>
             <option value="Sin fechas">Sin fechas</option>
           </Select>
+          <div
+            role="group"
+            aria-label="Filtrar por proyecto"
+            className="flex h-9 max-w-full items-center gap-0.5 overflow-x-auto rounded-lg border border-border/70 bg-muted/40 px-1 shadow-sm"
+          >
+            {([
+              ["todos", "Todos"],
+              ...Object.entries(TAREA_PROYECTOS),
+              ["sin", "Sin proyecto"],
+            ] as Array<[typeof filtroProyecto, string]>).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                aria-pressed={filtroProyecto === id}
+                onClick={() => setFiltroProyecto(id)}
+                className={cn(
+                  "min-h-11 whitespace-nowrap rounded-md px-2.5 py-1 text-xs font-bold transition-colors sm:min-h-0",
+                  filtroProyecto === id ? "bg-background text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground"
+                )}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
           <div className="flex h-9 max-w-full items-center gap-0.5 overflow-x-auto rounded-lg border border-border/70 bg-muted/40 px-1 shadow-sm">
             <button
               type="button"

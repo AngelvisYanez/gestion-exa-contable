@@ -104,13 +104,14 @@ export async function GET(req: NextRequest) {
     const perCod = parseInt(sp.get("Per_Cod") || "0", 10) || undefined;
     const estado = sp.get("estado") || "todos";
     const plazo = sp.get("plazo") || "todos";
+    const proyecto = sp.get("proyecto") || "todos";
     const q = sp.get("q") || "";
     const desde = sp.get("desde") || undefined;
     const hasta = sp.get("hasta") || undefined;
     const withKpis = sp.get("kpis") === "1";
 
     const usuCreador = session.role === "developer" ? session.usuCod : undefined;
-    const tareas = await listTareas(db, { empCod, perCod, estado, plazo, q, usuCreador, desde, hasta });
+    const tareas = await listTareas(db, { empCod, perCod, estado, plazo, proyecto, q, usuCreador, desde, hasta });
     const payload: Record<string, unknown> = {
       success: true,
       db,

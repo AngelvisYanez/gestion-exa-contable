@@ -271,11 +271,14 @@ export async function listTareas(dbDis: string, opts: {
   desde?: string;
   hasta?: string;
   plazo?: string;
+  /** Clave de TAREA_PROYECTOS, "sin" (sin proyecto) o "todos". */
+  proyecto?: string;
   sinLimite?: boolean;
   periodoDashboard?: { desde: string; corte: string; hoy: string };
 }) {
   const hasComplejidad = await ensureTareaComplejidadColumn(dbDis);
   const hasApoyo = await ensureTareaApoyoColumn(dbDis);
+  const hasProyecto = await ensureTareaColumn(dbDis, "Tar_Proyecto");
   const prisma = getPrisma(dbDis);
 
   // Raw SQL: Prisma falla con Bytes/charset raros en TEXT de EXA
@@ -309,6 +312,16 @@ export async function listTareas(dbDis: string, opts: {
       "EXISTS (SELECT 1 FROM aud_tareas_asignadas a WHERE a.Tar_Cod = t.Tar_Cod AND a.Tas_Est = 'A' AND a.Per_Cod = ?)"
     );
     params.push(opts.perCod);
+  }
+  if (opts.proyecto === "sin") {
+    if (hasProyecto) where.push("(t.Tar_Proyecto IS NULL OR t.Tar_Proyecto = '')");
+  } else if (esTareaProyecto(opts.proyecto)) {
+    if (hasProyecto) {
+      where.push("t.Tar_Proyecto = ?");
+      params.push(opts.proyecto);
+    } else {
+      where.push("1 = 0");
+    }
   }
   // Filtro por plazo (duración inicio -> fin): mismo criterio que plazoDesdeFechas()
   if (opts.plazo === "Standby") {
@@ -392,7 +405,7 @@ export async function listTareas(dbDis: string, opts: {
     Ava_Total: bigint | number | null;
   };
 
-  const proyectoSelect = await ensureTareaColumn(dbDis, "Tar_Proyecto")
+  const proyectoSelect = hasProyecto
     ? "CONVERT(t.Tar_Proyecto USING utf8mb4) AS Tar_Proyecto,"
     : "NULL AS Tar_Proyecto,";
   const complejidadSelect = hasComplejidad
