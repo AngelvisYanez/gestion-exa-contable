@@ -43,12 +43,12 @@ export function ExaMonitorUpdateDialog() {
       <DialogContent className="max-w-md">
         <DialogHeader>
           <DialogTitle>Nueva versión de ExaMonitor {EXAMONITOR_VERSION}</DialogTitle>
-          <DialogDescription>Ahora puedes pausar tu monitoreo mientras estás en una reunión.</DialogDescription>
+          <DialogDescription>Consulta tu actividad y las incidencias de tus proyectos desde ExaMonitor.</DialogDescription>
         </DialogHeader>
         <ul className="list-disc space-y-2 pl-5 text-sm">
-          <li>Botón Reunión: pausa el monitoreo hasta que la termines, desde ExaMonitor o desde Gestión, o como máximo 3 horas.</li>
-          <li>En Tickets, encargado y atención ven Mis tickets, Del equipo y Sin asignar.</li>
-          <li>Editar y eliminar capacitaciones vuelve a funcionar desde ExaMonitor.</li>
+          <li>En Inicio ves tus notificaciones, el rendimiento de los últimos 7 días y tu actividad reciente.</li>
+          <li>En Incidencias puedes consultar las incidencias por proyecto y abrir su detalle.</li>
+          <li>Al seleccionar «Tomar», se crea una tarea en Gestión y se te asigna automáticamente.</li>
         </ul>
         <DialogFooter>
           <Button type="button" variant="outline" onClick={dismiss}>Ahora no</Button>
