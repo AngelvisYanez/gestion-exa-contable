@@ -29,7 +29,11 @@ import {
   upsertPresencia,
 } from "@/lib/monitoreo";
 import { ensureMonitoreoSchema } from "@/lib/monitoreo-global";
-import { estadoReunion, iniciarReunion, reunionActiva, terminarReunion } from "@/lib/monitoreo-reuniones";
+import { detalleIncidenciaEquipo, incidenciasEquipo, tomarIncidencia } from "@/lib/incidencias-equipo";
+import { IncidenciaTomadaError, ProyectoInactivoError } from "@/lib/incidencias";
+import { inicioPersona } from "@/lib/monitoreo-inicio";
+import { convieneRenovar, identidadMonitor } from "@/lib/monitoreo-sesion";
+import { estadoReunion, iniciarReunion, presenciaVisible, reunionActiva, terminarReunion } from "@/lib/monitoreo-reuniones";
 import { esPerCodEnGestion, findPanelActivo } from "@/lib/panel-usuarios";
 import { registrarConexionDiaria } from "@/lib/monitoreo-conexiones";
 import { parseAsignadosTicket, parsePerCodsTarea } from "@/lib/monitoreo-asignacion";
@@ -93,6 +97,7 @@ async function monitorWorkspacePermissions(
     asignar: canAssignWork(role) && hasRolePermission({ role, permissions }, "tareas.asignar"),
     puede_crear_capacitacion: hasRolePermission({ role, permissions }, "capacitaciones.ver"),
     puede_gestionar_capacitacion: hasRolePermission({ role, permissions }, "capacitaciones.gestionar"),
+    puede_tomar_incidencias: hasRolePermission({ role, permissions }, "incidencias.tomar"),
   };
 }
 // Auto-purga NO en hot path: satura MySQL. Ejecutar desde Config → ExaMonitor.
@@ -254,6 +259,68 @@ async function gestionarReunionMonitor(req: NextRequest, prisma: ReturnType<type
   }
 }
 
+/** Acciones nuevas de 2.15.3: solo con la sesión firmada, nunca con el Per_Cod del cuerpo. */
+const ACCIONES_CON_SESION: readonly string[] = ["inicio", "incidencias", "detalle_incidencia", "tomar_incidencia"];
+
+async function panelPersonalMonitor(
+  req: NextRequest,
+  prisma: ReturnType<typeof getPrisma>,
+  accion: string,
+  perCod: number,
+  campo: (nombre: string) => string,
+) {
+  if (req.method !== "POST") return jsonRes("error", "Usa POST para esta acción.", null, 405);
+  const db = tasksDbDis();
+  try {
+    if (!(await esPerCodEnGestion(prisma, perCod))) {
+      return jsonRes("error", "Tu usuario no está habilitado en la gestión.", null, 403);
+    }
+    const usuCods = await resolveUsuCodesFromPer(prisma, perCod);
+    if (accion === "inicio") return jsonRes("ok", "Inicio.", await inicioPersona(prisma, { perCod, usuCods }));
+
+    if (!(await monitorHasPermission(prisma, perCod, "incidencias.tomar"))) {
+      return jsonRes("error", "Tu rol no puede ver ni tomar incidencias en ExaMonitor.", null, 403);
+    }
+    if (accion === "incidencias") return jsonRes("ok", "Incidencias.", await incidenciasEquipo(db, perCod));
+
+    const incCod = Number(campo("Inc_Cod"));
+    if (!Number.isSafeInteger(incCod) || incCod <= 0) return jsonRes("error", "Incidencia inválida.");
+    if (accion === "detalle_incidencia") {
+      const detalle = await detalleIncidenciaEquipo(db, incCod, perCod);
+      return detalle
+        ? jsonRes("ok", "Detalle de la incidencia.", detalle)
+        : jsonRes("error", "La incidencia ya no está en la bandeja.", null, 404);
+    }
+
+    const persona = await findDesarrollador(prisma, String(perCod));
+    const nombre = `${persona?.persona?.Prs_Ape || ""} ${persona?.persona?.Prs_Nom || ""}`.trim() || "Alguien";
+    const res = await tomarIncidencia(db, { incCod, perCod, usuCod: usuCods[0] || 0, nombre });
+    const ctx = await tareaContexto(db, res.Tar_Cod);
+    // Sin perCod: avisa a los encargados, no a quien acaba de tomarla.
+    publishEvent({
+      type: res.nueva ? "tarea_creada" : "tarea_actualizada",
+      title: "Incidencia tomada",
+      message: `${nombre} tomó una incidencia desde ExaMonitor.`,
+      db,
+      tarCod: res.Tar_Cod,
+      actor: nombre,
+      kind: "tarea",
+      titulo: ctx.titulo,
+      prioridad: ctx.prioridad,
+      asignadoA: ctx.asignadoA,
+    });
+    const { tareas } = await bandejaAgente(prisma, perCod, usuCods[0]);
+    return jsonRes("ok", `Incidencia tomada. Es tu tarea #${res.Tar_Cod}.`, { Tar_Cod: res.Tar_Cod, mis_tareas: tareas });
+  } catch (err) {
+    if (err instanceof IncidenciaTomadaError || err instanceof ProyectoInactivoError) {
+      return jsonRes("error", err.message, null, 409);
+    }
+    if (err instanceof AsignacionInvalidaError) return jsonRes("error", err.message, null, 403);
+    console.error(`[monitoreo] ${accion}`, err);
+    return jsonRes("error", "No se pudo completar la solicitud. Inténtalo de nuevo.", null, 500);
+  }
+}
+
 async function handle(req: NextRequest) {
   const keyErr = assertApiKey(req);
   if (keyErr) return keyErr;
@@ -330,10 +397,10 @@ async function handle(req: NextRequest) {
       // Equipo completo para elegir "quién ayudó" en un avance (el desarrollador
       // también puede registrar apoyo, aunque no pueda asignar trabajo).
       const equipo = await asignablesMonitor();
-      const { puede_crear_capacitacion, puede_gestionar_capacitacion, ...permisos_tarea } = await monitorWorkspacePermissions(prismaUser, row.Per_Cod, rol);
+      const { puede_crear_capacitacion, puede_gestionar_capacitacion, puede_tomar_incidencias, ...permisos_tarea } = await monitorWorkspacePermissions(prismaUser, row.Per_Cod, rol);
 
       return jsonRes("ok", "Desarrollador autenticado con exito.", {
-        sesion_monitor: await createMonitorSessionToken(user),
+        sesion_monitor: await createMonitorSessionToken({ ...user, perCod: row.Per_Cod }),
         desarrollador: {
           ...mapped,
           Cedula: user.cedula,
@@ -350,25 +417,43 @@ async function handle(req: NextRequest) {
         capacitaciones: await capacitacionesMonitor(),
         puede_crear_capacitacion,
         puede_gestionar_capacitacion,
+        puede_tomar_incidencias,
         permisos_tarea,
         notificaciones,
       });
     }
 
+    const identidad = await identidadMonitor(req, {
+      perCod: parseInt(pick(form, json, req, "Per_Cod"), 10) || 0,
+      version: pick(form, json, req, "version_agente").replace(/[^0-9A-Za-z.\-]/g, "").slice(0, 20),
+      exigir: ACCIONES_CON_SESION.includes(accion),
+      // 2.15.2 envía al crear una tarea una sesión que no sabe renovar.
+      toleraVencida: accion === "crear_tarea",
+    });
+    if (!identidad.ok) {
+      return jsonRes("error", identidad.mensaje, { sesion_vencida: identidad.status === 401 }, identidad.status);
+    }
+
+    if (ACCIONES_CON_SESION.includes(accion)) {
+      return await panelPersonalMonitor(req, prisma, accion, identidad.perCod, (nombre) => pick(form, json, req, nombre));
+    }
+
     if (accion === "heartbeat" || accion === "check_status") {
-      const perCod = parseInt(pick(form, json, req, "Per_Cod"), 10) || 0;
+      const perCod = identidad.perCod;
       if (perCod <= 0) return jsonRes("error", "Codigo de desarrollador invalido.");
       if (!(await esPerCodEnGestion(prisma, perCod))) {
         return jsonRes("error", "Este usuario no esta habilitado en la gestion; no se monitorea.");
       }
 
+      // En reunión solo se conserva la conexión: ni ventana ni programa.
+      const enReunion = Boolean(await reunionActiva(getPrisma(tasksDbDis()), perCod));
       const ventana = pick(form, json, req, "ventana_activa");
       const proceso = pick(form, json, req, "proceso_activo");
       const esIde = parseInt(pick(form, json, req, "es_ide", "0"), 10) || 0;
       const mac = pick(form, json, req, "mac_address").replace(/[^0-9A-Fa-f:]/g, "").slice(0, 32);
       const version = pick(form, json, req, "version_agente", "1.1").replace(/[^0-9A-Za-z.\-]/g, "").slice(0, 20);
 
-      const presencia = { perCod, ventana, proceso, esIde, mac, version };
+      const presencia = presenciaVisible({ perCod, ventana, proceso, esIde, mac, version }, enReunion);
       await upsertPresencia(prisma, presencia);
       const row = await findDesarrollador(prisma, String(perCod));
       if (!row) return jsonRes("error", "Desarrollador no encontrado.");
@@ -381,9 +466,13 @@ async function handle(req: NextRequest) {
       const notificaciones = mapNotificaciones(perCod, usuCod || undefined);
       const asignables = canAssignWork(rol) ? await asignablesMonitor() : [];
       const equipo = await asignablesMonitor();
-      const { puede_crear_capacitacion, puede_gestionar_capacitacion, ...permisos_tarea } = await monitorWorkspacePermissions(prisma, perCod, rol);
+      const { puede_crear_capacitacion, puede_gestionar_capacitacion, puede_tomar_incidencias, ...permisos_tarea } = await monitorWorkspacePermissions(prisma, perCod, rol);
+
+      const sesion = identidad.sesion;
+      const sesion_monitor = sesion && convieneRenovar(sesion) ? await createMonitorSessionToken(sesion) : undefined;
 
       return jsonRes("ok", "Presencia y estado sincronizados.", {
+        ...(sesion_monitor ? { sesion_monitor } : {}),
         Mon_Activo: mapped.Mon_Activo,
         Mon_En_Reunion: mapped.Mon_En_Reunion,
         Reu_Inicio: mapped.Reu_Inicio,
@@ -401,6 +490,7 @@ async function handle(req: NextRequest) {
         capacitaciones: await capacitacionesMonitor(),
         puede_crear_capacitacion,
         puede_gestionar_capacitacion,
+        puede_tomar_incidencias,
         permisos_tarea,
         notificaciones,
       });
@@ -408,7 +498,7 @@ async function handle(req: NextRequest) {
 
     if (accion === "crear_tarea") {
       if (req.method !== "POST") return jsonRes("error", "Usa POST para crear tareas.", null, 405);
-      const perCod = parseInt(pick(form, json, req, "Per_Cod"), 10) || 0;
+      const perCod = identidad.perCod;
       if (perCod <= 0) return jsonRes("error", "Codigo de usuario invalido.");
       const usuCod = await resolveUsuCodFromPer(prisma, perCod);
       if (!usuCod) return jsonRes("error", "Usuario sin identificador.");
@@ -524,7 +614,7 @@ async function handle(req: NextRequest) {
     }
 
     if (accion === "subir_telemetria") {
-      const perCod = parseInt(pick(form, json, req, "Per_Cod"), 10) || 0;
+      const perCod = identidad.perCod;
       if (perCod <= 0) return jsonRes("error", "Codigo de desarrollador invalido.");
       if (!(await esPerCodEnGestion(prisma, perCod))) {
         return jsonRes("error", "Este usuario no esta habilitado en la gestion; no se monitorea.");
@@ -628,7 +718,7 @@ async function handle(req: NextRequest) {
     }
 
     if (accion === "detalle_trabajo") {
-      const perCod = parseInt(pick(form, json, req, "Per_Cod"), 10) || 0;
+      const perCod = identidad.perCod;
       if (perCod <= 0) return jsonRes("error", "Codigo de desarrollador invalido.");
 
       const tipo = (pick(form, json, req, "tipo") || "tarea").trim().toLowerCase();
@@ -789,7 +879,7 @@ async function handle(req: NextRequest) {
     }
 
     if (accion === "registrar_avance") {
-      const perCod = parseInt(pick(form, json, req, "Per_Cod"), 10) || 0;
+      const perCod = identidad.perCod;
       if (perCod <= 0) return jsonRes("error", "Codigo de desarrollador invalido.");
       if (!(await monitorHasPermission(prisma, perCod, "tareas.avance"))) {
         return jsonRes("error", "Tu rol no puede registrar avances en tareas.");
@@ -917,7 +1007,7 @@ async function handle(req: NextRequest) {
     }
 
     if (accion === "registrar_avance_ticket") {
-      const perCod = parseInt(pick(form, json, req, "Per_Cod"), 10) || 0;
+      const perCod = identidad.perCod;
       if (perCod <= 0) return jsonRes("error", "Codigo de desarrollador invalido.");
       if (!(await monitorHasPermission(prisma, perCod, "tickets.avance"))) {
         return jsonRes("error", "Tu rol no puede registrar avances en tickets.");
@@ -1000,7 +1090,7 @@ async function handle(req: NextRequest) {
     }
 
     if (accion === "cambiar_estado_ticket") {
-      const perCod = parseInt(pick(form, json, req, "Per_Cod"), 10) || 0;
+      const perCod = identidad.perCod;
       if (perCod <= 0) return jsonRes("error", "Codigo de desarrollador invalido.");
       if (!(await monitorHasPermission(prisma, perCod, "tickets.avance"))) {
         return jsonRes("error", "Tu rol no puede cambiar el estado de tickets.");
@@ -1062,7 +1152,7 @@ async function handle(req: NextRequest) {
     }
 
     if (accion === "asignar_ticket") {
-      const perCod = parseInt(pick(form, json, req, "Per_Cod"), 10) || 0;
+      const perCod = identidad.perCod;
       if (perCod <= 0) return jsonRes("error", "Codigo de desarrollador invalido.");
 
       const ticCod =
@@ -1165,7 +1255,7 @@ async function handle(req: NextRequest) {
     }
 
     if (accion === "asignar_tarea") {
-      const perCod = parseInt(pick(form, json, req, "Per_Cod"), 10) || 0;
+      const perCod = identidad.perCod;
       if (perCod <= 0) return jsonRes("error", "Codigo de desarrollador invalido.");
 
       const tarCod = parseInt(pick(form, json, req, "Tar_Cod"), 10) || 0;
@@ -1252,7 +1342,7 @@ async function handle(req: NextRequest) {
     }
 
     if (accion === "subir_evidencia") {
-      const perCod = parseInt(pick(form, json, req, "Per_Cod"), 10) || 0;
+      const perCod = identidad.perCod;
       if (perCod <= 0) return jsonRes("error", "Codigo de desarrollador invalido.");
 
       const tarCod = parseInt(pick(form, json, req, "Tar_Cod"), 10) || 0;

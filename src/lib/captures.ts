@@ -262,7 +262,7 @@ export async function saveScreenshot(
   const dir = path.join(capturesRoot(), fechaDir);
   fs.mkdirSync(dir, { recursive: true });
 
-  const nombre = `dev_${perCod}_${horaHisZona()}_${Date.now().toString(16)}.${kind === "jpg" ? "jpg" : kind}`;
+  const nombre = `dev_${perCod}_${horaHisZona()}_${randomUUID()}.${kind === "jpg" ? "jpg" : kind}`;
   const dest = path.join(dir, nombre);
   fs.writeFileSync(dest, bytes);
 
@@ -308,6 +308,12 @@ export function saveEvidenciaBytes(
   fs.writeFileSync(path.join(dir, nombre), bytes);
 
   return `gestion/adjuntos/monitoreo/evidencias/${fechaDir}/${nombre}`;
+}
+
+/** Persona de una captura de pantalla (`dev_<Per_Cod>_...`); null si es otra clase de archivo. */
+export function perCodDeCaptura(file: string): number | null {
+  const m = path.basename(file).match(/^dev_(\d+)_/i);
+  return m ? Number(m[1]) : null;
 }
 
 export async function saveEvidencia(

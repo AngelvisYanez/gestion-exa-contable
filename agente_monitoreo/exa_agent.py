@@ -26,6 +26,14 @@ from bandeja import (
     agrupar_por_responsable, avance, avance_medio, columna_kanban, es_ticket, fecha_fin_para_plazo,
     filtrar_items, items_pestana, plazo_de, plazo_tarea, trabajos_activos,
 )
+from panel import (
+    NIVELES,
+    SITUACIONES,
+    agrupar_por_proyecto,
+    comparacion,
+    filtrar_incidencias,
+    hace,
+)
 from reunion import EstadoReunion
 from updater import download_executable, write_update_script
 
@@ -38,7 +46,7 @@ from win_shell import (
     start_input_counter,
 )
 
-AGENT_VERSION = "2.15.2-flet"
+AGENT_VERSION = "2.15.3-flet"
 TAREA_PROYECTOS = {
     "": "Sin proyecto",
     "relavera": "Exa Relavera",
@@ -396,14 +404,19 @@ class ExaMonitorApp:
         self.selected_tar_cod = 0
         self.selected_tic_cod = 0
         self.selected_tic_db = ""
-        self._workers_started = False
+        self._generacion = 0
+        self.puede_tomar_incidencias = False
+        self._panel_reiniciar()
+        self.inc_situacion = "libre"
+        self.inc_nivel = "todos"
+        self.inc_proyecto = "todos"
         self._hb_lock = threading.Lock()
         self._act_lock = threading.Lock()
         self._act_samples = 0
         self._act_active = 0
         self._fg_title = "EXA Monitor"
         self._fg_process = "ExaMonitor.exe"
-        self.tab_actual = ""
+        self.tab_actual = "inicio"
         self._activables: set = set()
         self.sub_mias = "asig"
         self.sub_tickets = ""
@@ -644,7 +657,15 @@ class ExaMonitorApp:
         except Exception:
             pass
 
+    def _presencia(self) -> tuple[str, str]:
+        """Ventana y programa que se informan; en reunión, nada."""
+        if self.reunion.activa:
+            return "", ""
+        return (self._fg_title or "EXA Monitor")[:250], (self._fg_process or "ExaMonitor.exe")[:95]
+
     def _sample_activity(self):
+        if self.reunion.activa:
+            return
         idle = idle_seconds()
         title, proceso = foreground_window()
         with self._act_lock:
@@ -1020,6 +1041,28 @@ class ExaMonitorApp:
             focused_border_color=C["primary"],
             on_select=self._on_cap_responsable_change,
         )
+        self.dd_inc_nivel = ft.Dropdown(
+            label="Nivel",
+            value=self.inc_nivel,
+            options=[ft.DropdownOption(key="todos", text="Todos los niveles")] + [
+                ft.DropdownOption(key=n, text=n) for n in NIVELES
+            ],
+            dense=True,
+            border_color=C["border"],
+            focused_border_color=C["primary"],
+            on_select=self._on_inc_nivel_change,
+        )
+        self.dd_inc_proyecto = ft.Dropdown(
+            label="Proyecto",
+            value="todos",
+            options=[ft.DropdownOption(key="todos", text="Todos los proyectos")],
+            dense=True,
+            border_color=C["border"],
+            focused_border_color=C["primary"],
+            on_select=self._on_inc_proyecto_change,
+        )
+        self.inc_nivel_box = ft.Container(content=self.dd_inc_nivel, width=195)
+        self.inc_proyecto_box = ft.Container(content=self.dd_inc_proyecto, width=225)
         self.sub_box = ft.Container(content=self.seg_sub)
         self.vista_box = ft.Container(content=self.seg_vista)
         self.buscar_box = ft.Container(content=self.tf_buscar, width=220)
@@ -1034,7 +1077,7 @@ class ExaMonitorApp:
             ft.Row(
                 [
                     self.buscar_box, self.estado_filtro_box, self.plazo_filtro_box,
-                    self.origen_filtro_box, self.cap_proyecto_box, self.cap_responsable_box,
+                    self.origen_filtro_box, self.inc_nivel_box, self.inc_proyecto_box, self.cap_proyecto_box, self.cap_responsable_box,
                 ],
                 wrap=True, spacing=10, run_spacing=8,
                 vertical_alignment=ft.CrossAxisAlignment.CENTER,
@@ -1144,6 +1187,8 @@ class ExaMonitorApp:
         elif antes:
             # Lo acumulado durante la reunión no se envía al reanudar.
             self._consume_activity()
+            self._fg_title = "EXA Monitor"
+            self._fg_process = "ExaMonitor.exe"
         self._render_reunion()
 
     def _toggle_reunion(self, _e=None):
@@ -1223,11 +1268,16 @@ class ExaMonitorApp:
             origen=self.origen_filtro if self.tab_actual == "tickets" else "todos",
         )
 
-    def _tabs_disponibles(self) -> list[tuple[str, str, int]]:
-        tabs = [("mias", "Mis tareas", len(self._tab_items("mias", "asig")))]
+    def _tabs_disponibles(self) -> list[tuple[str, str, int | None]]:
+        tabs = [("inicio", "Inicio", len(self.inicio.get("avisos") or []) if self.inicio else None),
+                ("mias", "Mis tareas", len(self._tab_items("mias", "asig")))]
         if self._es_mesa():
             tabs.append(("equipo", "Tareas del equipo", len(self._tab_items("equipo"))))
         tabs.append(("tickets", "Tickets", len(self._tab_items("tickets", "asig"))))
+        if self.puede_tomar_incidencias:
+            tabs.append(("inc", "Incidencias",
+                         None if self.incidencias is None
+                         else sum(1 for i in self.incidencias if i.get("situacion") == "libre")))
         programadas = sum(1 for c in self.capacitaciones
                           if str(c.get("Cap_Estado") or "Programada") == "Programada")
         tabs.append(("cap", "Capacitaciones", programadas))
@@ -1237,21 +1287,23 @@ class ExaMonitorApp:
         tabs = self._tabs_disponibles()
         keys = [k for k, _, _ in tabs]
         if self.tab_actual not in keys:
-            self.tab_actual = "equipo" if "equipo" in keys else "mias"
+            self.tab_actual = "inicio"
         self.tabs_row.controls = [self._tab_button(k, label, n) for k, label, n in tabs]
 
-    def _tab_button(self, key: str, label: str, count: int) -> ft.Control:
+    def _tab_button(self, key: str, label: str, count: int | None) -> ft.Control:
         activo = key == self.tab_actual
         return ft.Container(
             content=ft.Row([
                 ft.Text(label, size=13, weight=ft.FontWeight.W_700 if activo else ft.FontWeight.W_500,
                         color=C["text"] if activo else C["text_muted"]),
-                ft.Container(
-                    content=ft.Text(str(count), size=11, weight=ft.FontWeight.W_700,
-                                    color=C["primary"] if activo else C["text_muted"]),
-                    bgcolor=C["muted_bg"], border_radius=8,
-                    padding=ft.Padding.symmetric(horizontal=6, vertical=1),
-                ),
+                *([
+                    ft.Container(
+                        content=ft.Text(str(count), size=11, weight=ft.FontWeight.W_700,
+                                        color=C["primary"] if activo else C["text_muted"]),
+                        bgcolor=C["muted_bg"], border_radius=8,
+                        padding=ft.Padding.symmetric(horizontal=6, vertical=1),
+                    ),
+                ] if count is not None else []),
             ], spacing=6, tight=True),
             padding=ft.Padding.symmetric(horizontal=12, vertical=9),
             border=ft.Border.only(bottom=ft.BorderSide(2, C["primary"] if activo else ft.Colors.TRANSPARENT)),
@@ -1265,12 +1317,15 @@ class ExaMonitorApp:
         self.tab_actual = tab
         self.estado_filtro = "todos"
         self._refresh_tasks_ui()
+        self._cargar_panel()
 
     def _on_sub_change(self, e: ft.ControlEvent):
         selected = list(e.control.selected or [])
         if not selected:
             return
-        if self.tab_actual == "tickets":
+        if self.tab_actual == "inc":
+            self.inc_situacion = str(selected[0])
+        elif self.tab_actual == "tickets":
             self.sub_tickets = str(selected[0])
         else:
             self.sub_mias = str(selected[0])
@@ -1797,16 +1852,51 @@ class ExaMonitorApp:
             path = "/" + path
         return base + path
 
-    def _api_post(self, data: dict, timeout: int = 20) -> dict:
+    sesion_monitor = ""
+
+    def _api_post(self, data: dict, timeout: int = 20, files=None) -> dict:
         url = build_api_url(self.config.get("server_url"), self.config.get("api_path"))
-        headers = None
-        if self.sesion_monitor and data.get("accion") in (
-            "crear_tarea", "editar_proyecto_tarea", "opciones_capacitacion", "crear_capacitacion",
-            "editar_capacitacion", "eliminar_capacitacion", "iniciar_reunion", "terminar_reunion",
-        ):
-            headers = {"X-Exa-Monitor-Session": self.sesion_monitor}
-        resp = requests.post(url, data=data, headers=headers, timeout=timeout)
-        return resp.json()
+        token = self.sesion_monitor
+        headers = {"X-Exa-Monitor-Session": token} if token else None
+        resp = requests.post(url, data=data, files=files, headers=headers, timeout=timeout)
+        payload = resp.json()
+        # Una respuesta tardía de la sesión anterior no cierra la actual.
+        if token and token == self.sesion_monitor and getattr(resp, "status_code", 200) == 401:
+            if (payload.get("data") or {}).get("sesion_vencida"):
+                self._sesion_vencida()
+        return payload
+
+    def _headers_media(self, url: str) -> dict | None:
+        base = (self.config.get("server_url") or "").rstrip("/")
+        if self.sesion_monitor and base and url.startswith(base + "/"):
+            return {"X-Exa-Monitor-Session": self.sesion_monitor}
+        return None
+
+    def _sesion_vencida(self):
+        """Vuelve al inicio de sesión; los hilos de la sesión anterior terminan solos."""
+        if not self.is_authenticated:
+            return
+        self.is_authenticated = False
+        self.sesion_monitor = ""
+        self._generacion += 1
+        self.admin_mon_active = 0
+        self.reunion = EstadoReunion()
+        self.tasks_list = []
+        self._panel_reiniciar()
+        self.tab_actual = "inicio"
+        self.tf_cedula.disabled = False
+        self.tf_pass.disabled = False
+        self.btn_login.disabled = False
+        self.btn_login.text = "Iniciar sesión"
+        self.btn_refresh.disabled = True
+        self.login_error.value = "Tu sesión venció. Vuelve a iniciar sesión para seguir."
+        self.login_error.visible = True
+        self.login_panel.visible = True
+        self.topbar.visible = False
+        self.workspace.visible = False
+        self.page.update()
+        if self._in_tray:
+            self._show_from_tray()
 
     def _load_detalle(self, cod: int, tipo: str, db: str = ""):
         try:
@@ -1836,7 +1926,7 @@ class ExaMonitorApp:
 
     def _fetch_media(self, url: str, dest: Path) -> Path:
         dest.parent.mkdir(parents=True, exist_ok=True)
-        resp = requests.get(url, timeout=60)
+        resp = requests.get(url, headers=self._headers_media(url), timeout=60)
         resp.raise_for_status()
         dest.write_bytes(resp.content)
         return dest
@@ -3414,7 +3504,6 @@ class ExaMonitorApp:
         if not file_paths:
             return []
         per = int((self.dev_data or {}).get("Per_Cod") or 0)
-        url = build_api_url(self.config.get("server_url"), self.config.get("api_path"))
         data = {
             "accion": "subir_evidencia",
             "Per_Cod": str(per),
@@ -3438,8 +3527,7 @@ class ExaMonitorApp:
                 fh = open(path, "rb")
                 opened.append(fh)
                 files_payload.append(("files", (Path(path).name, fh)))
-            resp = requests.post(url, data=data, files=files_payload, timeout=60)
-            payload = resp.json()
+            payload = self._api_post(data, timeout=60, files=files_payload)
         finally:
             for fh in opened:
                 try:
@@ -3775,7 +3863,7 @@ class ExaMonitorApp:
         self._render_tabs()
         tab = self.tab_actual
         mesa = self._es_mesa()
-        self.sub_box.visible = tab in ("mias", "tickets")
+        self.sub_box.visible = tab in ("mias", "tickets", "inc")
         if tab == "mias":
             self.seg_sub.segments = [
                 ft.Segment(value="asig", label=ft.Text("Asignadas a mí"), icon=ft.Icon(ft.Icons.ASSIGNMENT_IND)),
@@ -3795,20 +3883,45 @@ class ExaMonitorApp:
                            icon=ft.Icon(ft.Icons.INBOX_OUTLINED)),
             ]
             self.seg_sub.selected = [sub]
+        elif tab == "inc":
+            self.seg_sub.segments = [
+                ft.Segment(value=k, label=ft.Text(
+                    f"{nombre} ({sum(1 for i in self.incidencias or [] if i.get('situacion') == k)})"))
+                for k, nombre in SITUACIONES
+            ]
+            self.seg_sub.selected = [self.inc_situacion]
         self.seg_vista.selected = [self.vista_equipo]
+        self.filtros_row.visible = tab != "inicio"
         self.buscar_box.visible = tab != "cap"
-        self.estado_filtro_box.visible = tab != "cap"
+        self.estado_filtro_box.visible = tab in ("mias", "equipo", "tickets")
+        self.inc_nivel_box.visible = tab == "inc"
+        self.inc_proyecto_box.visible = tab == "inc"
         self.plazo_filtro_box.visible = tab in ("mias", "equipo")
         self.origen_filtro_box.visible = tab == "tickets"
         self.vista_box.visible = tab == "equipo"
         self.selector_row.visible = tab != "cap"
         self.cap_proyecto_box.visible = tab == "cap"
         self.cap_responsable_box.visible = tab == "cap" and mesa
-        self.btn_new_task.visible = bool(self.permisos_tarea.get("crear")) and tab != "cap"
+        self.btn_new_task.visible = bool(self.permisos_tarea.get("crear")) and tab not in ("cap", "inc")
         self.btn_new_training.visible = self.puede_crear_capacitacion and tab == "cap"
-        self.tf_buscar.hint_text = "Buscar ticket o cliente…" if tab == "tickets" else "Buscar tarea…"
+        self.tf_buscar.hint_text = {"tickets": "Buscar ticket o cliente…", "inc": "Buscar incidencia…"}.get(tab, "Buscar tarea…")
         self.dd_plazo.value = self.plazo_filtro
         self.dd_origen.value = self.origen_filtro
+
+        if tab in self.PANEL_SEGUNDOS:
+            # El heartbeat pasa por aquí cada 10 s: solo se repinta si algo cambió.
+            clave = (tab, id(self.contenido), self._panel_en[tab], self.panel_error[tab], self.inc_situacion,
+                     self.inc_nivel, self.inc_proyecto, self.busqueda, frozenset(self.grupos_cerrados))
+            if clave != self._panel_pintado:
+                if tab == "inicio":
+                    self.kpi_row.controls = self._kpis_inicio()
+                    self.contenido.controls = self._vista_inicio()
+                else:
+                    self._render_incidencias()
+                self._panel_pintado = clave
+            self.page.update()
+            return
+        self._panel_pintado = None
 
         if tab == "cap":
             self._actualizar_filtros_cap()
@@ -3883,6 +3996,407 @@ class ExaMonitorApp:
             ] or [self._vacio("No has creado tareas en este filtro." if self.sub_mias == "creadas"
                               else "No tienes tareas en este filtro.")]
         self.page.update()
+
+    # --- Inicio e Incidencias: se piden al abrir la pestaña, no en cada heartbeat ---
+    MAX_INCIDENCIAS = 40
+    PANEL_SEGUNDOS = {"inicio": 300, "inc": 180}
+
+    def _panel_reiniciar(self):
+        self.inicio: dict | None = None
+        self.incidencias: list | None = None
+        self.inc_total = 0
+        self._panel_pintado: tuple | None = None
+        self.panel_error = {"inicio": "", "inc": ""}
+        self._panel_en = {"inicio": 0.0, "inc": 0.0}
+        self._panel_cargando: set[str] = set()
+
+    def _cargar_panel(self, tab: str | None = None, forzar: bool = False):
+        tab = tab or self.tab_actual
+        if tab not in self.PANEL_SEGUNDOS or tab in self._panel_cargando or not self.is_authenticated:
+            return
+        if not forzar and time.monotonic() - self._panel_en[tab] < self.PANEL_SEGUNDOS[tab] and self._panel_en[tab]:
+            return
+        self._panel_cargando.add(tab)
+        self.page.run_thread(self._pedir_panel, tab, self._generacion)
+
+    def _pedir_panel(self, tab: str, generacion: int):
+        error = ""
+        data: dict = {}
+        try:
+            data = self._api_post({
+                "accion": "inicio" if tab == "inicio" else "incidencias",
+                "version_agente": AGENT_VERSION,
+            }, timeout=60)
+            if data.get("status") != "ok":
+                error = data.get("mensaje") or "No se pudo cargar."
+        except Exception as e:
+            print("panel:", tab, e)
+            error = "No hay conexión con Gestión."
+        if generacion != self._generacion:
+            return
+        self._panel_cargando.discard(tab)
+        self._panel_en[tab] = time.monotonic()
+        self.panel_error[tab] = error
+        if not error:
+            payload = data.get("data") or {}
+            if tab == "inicio":
+                self.inicio = payload
+            else:
+                self.incidencias = payload.get("incidencias") or []
+                self.inc_total = int(payload.get("total") or 0)
+        self._refresh_tasks_ui()
+
+    def _estado_panel(self, tab: str) -> ft.Control:
+        if not self.panel_error[tab]:
+            return self._vacio("Cargando…")
+        return ft.Container(
+            content=ft.Column([
+                ft.Text(self.panel_error[tab], size=12, color=C["text"]),
+                ft.OutlinedButton("Reintentar", icon=ft.Icons.REFRESH,
+                                  on_click=lambda _e: self._cargar_panel(tab, forzar=True)),
+            ], spacing=10, tight=True, horizontal_alignment=ft.CrossAxisAlignment.CENTER),
+            padding=24, alignment=ft.Alignment.CENTER, bgcolor=C["card"],
+            border=ft.Border.all(1, C["border"]), border_radius=12,
+        )
+
+    def _seccion(self, titulo: str, controles: list, extra: str = "") -> ft.Container:
+        return ft.Container(
+            content=ft.Column([
+                ft.Row([
+                    ft.Text(titulo, size=13, weight=ft.FontWeight.BOLD, color=C["text"], expand=True),
+                    ft.Text(extra, size=11, color=C["text_muted"]),
+                ]),
+                *controles,
+            ], spacing=8, tight=True),
+            bgcolor=C["card"], border=ft.Border.all(1, C["border"]), border_radius=12, padding=12,
+        )
+
+    def _kpis_inicio(self) -> list[ft.Control]:
+        r = (self.inicio or {}).get("rendimiento")
+        if not r:
+            return []
+        actividad = r.get("actividad_semana")
+        return [
+            self._metric_card(r["avances"]["semana"], "Avances en 7 días"),
+            self._metric_card(r["finalizadas"]["semana"], "Finalizadas en 7 días"),
+            self._metric_card(r.get("abiertas", 0), "Tareas abiertas"),
+            self._metric_card(r.get("atrasadas", 0), "Atrasadas", accent=bool(r.get("atrasadas"))),
+            self._metric_card("—" if actividad is None else f"{actividad}%", "Actividad media"),
+        ]
+
+    def _barras_semana(self, r: dict) -> ft.Control:
+        dias = r["avances"]["dias"]
+        cerradas = {d["fecha"]: d["n"] for d in r["finalizadas"]["dias"]}
+        tope = max([1, *(d["n"] for d in dias), *cerradas.values()])
+        nombres = ("Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom")
+
+        def barra(n: int, color: str) -> ft.Control:
+            return ft.Column([
+                ft.Text(str(n) if n else "", size=10, color=C["text_muted"]),
+                ft.Container(width=16, height=max(2, round(56 * n / tope)), bgcolor=color if n else C["border"],
+                             border_radius=ft.BorderRadius.only(top_left=3, top_right=3)),
+            ], spacing=2, tight=True, horizontal_alignment=ft.CrossAxisAlignment.CENTER)
+
+        def dia(d: dict) -> ft.Control:
+            f = date.fromisoformat(d["fecha"])
+            return ft.Column([
+                ft.Container(content=ft.Row([barra(d["n"], C["primary"]), barra(cerradas.get(d["fecha"], 0), C["success_fg"])],
+                                            spacing=3, alignment=ft.MainAxisAlignment.CENTER,
+                                            vertical_alignment=ft.CrossAxisAlignment.END),
+                             height=76, alignment=ft.Alignment.BOTTOM_CENTER),
+                ft.Text(f"{nombres[f.weekday()]} {f.day}", size=11, color=C["text_muted"]),
+            ], spacing=4, tight=True, expand=True, horizontal_alignment=ft.CrossAxisAlignment.CENTER)
+
+        def leyenda(color: str, nombre: str, datos: dict) -> ft.Control:
+            return ft.Row([
+                ft.Container(width=10, height=10, bgcolor=color, border_radius=2),
+                ft.Text(f"{nombre}: {datos['semana']} · {comparacion(datos['semana'], datos['semana_anterior'])}",
+                        size=11, color=C["text_soft"]),
+            ], spacing=6, tight=True)
+
+        return ft.Column([
+            ft.Row([leyenda(C["primary"], "Avances", r["avances"]),
+                    leyenda(C["success_fg"], "Finalizadas", r["finalizadas"])], wrap=True, spacing=18, run_spacing=4),
+            ft.Row([dia(d) for d in dias], spacing=4),
+        ], spacing=8, tight=True)
+
+    def _linea_inicio(self, icono, color: str, titulo: str, detalle: str, cuando: str, abrir) -> ft.Control:
+        return ft.Container(
+            content=ft.Row([
+                ft.Icon(icono, size=18, color=color),
+                ft.Column([
+                    ft.Text(titulo, size=12, weight=ft.FontWeight.W_700, color=C["text"],
+                            max_lines=1, overflow=ft.TextOverflow.ELLIPSIS),
+                    ft.Text(detalle or " ", size=11, color=C["text_muted"], max_lines=2,
+                            overflow=ft.TextOverflow.ELLIPSIS),
+                ], spacing=2, tight=True, expand=True),
+                ft.Text(cuando, size=11, color=C["text_muted"]),
+            ], spacing=10, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+            padding=ft.Padding.symmetric(horizontal=6, vertical=7),
+            border=ft.Border.only(top=ft.BorderSide(1, C["border_soft"])),
+            ink=True,
+            on_click=lambda _e: abrir(),
+        )
+
+    def _vista_inicio(self) -> list[ft.Control]:
+        if not self.inicio:
+            return [self._estado_panel("inicio")]
+        iconos = {
+            "atrasada": (ft.Icons.EVENT_BUSY, C["danger_fg"]),
+            "vence_hoy": (ft.Icons.TODAY, C["warn_fg"]),
+            "asignacion": (ft.Icons.ASSIGNMENT_IND, C["info_fg"]),
+            "avance_equipo": (ft.Icons.CHAT_BUBBLE_OUTLINE, C["text_muted"]),
+        }
+        avisos = []
+        for a in self.inicio.get("avisos") or []:
+            icono, color = iconos.get(a.get("tipo"), (ft.Icons.NOTIFICATIONS_NONE, C["text_muted"]))
+            avisos.append(self._linea_inicio(
+                icono, color, f"#{a['cod']} · {a['titulo']}", a.get("detalle") or "", hace(a.get("fecha")),
+                lambda c=int(a["cod"]): self._open_item(c, "tarea")))
+        acciones = []
+        for a in self.inicio.get("recientes") or []:
+            ticket = a.get("tipo") == "avance_ticket"
+            titulo = a["titulo"] if ticket else f"#{a['cod']} · {a['titulo']}"
+            acciones.append(self._linea_inicio(
+                ft.Icons.CONFIRMATION_NUMBER_OUTLINED if ticket else ft.Icons.TRENDING_UP, C["text_muted"], titulo,
+                f"{a.get('porcentaje') or 0}%" + (f" · {a['detalle']}" if a.get("detalle") else ""), hace(a.get("fecha")),
+                lambda c=int(a["cod"]), t="ticket" if ticket else "tarea", d=a.get("db") or "": self._open_item(c, t, d)))
+        nada = lambda texto: [ft.Text(texto, size=12, color=C["text_muted"])]
+        aviso_error = ([ft.Text(f"{self.panel_error['inicio']} Se muestran los últimos datos.", size=11, color=C["warn_fg"])]
+                       if self.panel_error["inicio"] else [])
+        return [
+            *aviso_error,
+            self._seccion("Notificaciones", avisos or nada("Sin novedades: no tienes vencimientos ni asignaciones recientes.")),
+            self._seccion("Mi rendimiento", [self._barras_semana(self.inicio["rendimiento"])], "Últimos 7 días"),
+            self._seccion("Lo último que hice", acciones or nada("No registraste avances en los últimos 14 días."), "Últimos 14 días"),
+        ]
+
+    def _on_inc_nivel_change(self, e: ft.ControlEvent):
+        self.inc_nivel = str(e.control.value or "todos")
+        self._refresh_tasks_ui()
+
+    def _on_inc_proyecto_change(self, e: ft.ControlEvent):
+        self.inc_proyecto = str(e.control.value or "todos")
+        self._refresh_tasks_ui()
+
+    @staticmethod
+    def _nivel_badge(nivel: str) -> ft.Container:
+        bg, fg = {
+            "Fatal": (C["danger_bg"], C["danger_fg"]),
+            "Error": (C["danger_bg"], C["danger_fg"]),
+            "Warning": (C["warn_bg"], C["warn_fg"]),
+        }.get(nivel, (C["muted_badge_bg"], C["muted_badge_fg"]))
+        return badge(nivel or "—", bg, fg)
+
+    def _render_incidencias(self):
+        todas = self.incidencias
+        if todas is None:
+            self.kpi_row.controls = []
+            self.contenido.controls = [self._estado_panel("inc")]
+            return
+        proyectos = sorted({(str(i.get("Proyecto") or ""), str(i.get("Proyecto_Nombre") or "")) for i in todas if i.get("Proyecto")})
+        self.dd_inc_proyecto.options = [ft.DropdownOption(key="todos", text="Todos los proyectos")] + [
+            ft.DropdownOption(key=k, text=n) for k, n in proyectos
+        ]
+        if self.inc_proyecto not in {k for k, _ in proyectos}:
+            self.inc_proyecto = "todos"
+        self.dd_inc_proyecto.value = self.inc_proyecto
+        self.dd_inc_nivel.value = self.inc_nivel
+        items = filtrar_incidencias(todas, situacion=self.inc_situacion, nivel=self.inc_nivel,
+                                    proyecto=self.inc_proyecto, texto=self.busqueda)
+        libres = [i for i in todas if i.get("situacion") == "libre"]
+        self.kpi_row.controls = [
+            self._metric_card(len(libres), "Sin tomar", accent=True),
+            self._metric_card(sum(1 for i in libres if i.get("Nivel") in ("Fatal", "Error")), "Graves sin tomar"),
+            self._metric_card(sum(1 for i in todas if i.get("situacion") == "mia"), "Mías"),
+            self._metric_card(sum(int(i.get("Ocurrencias") or 0) for i in items), "Repeticiones"),
+        ]
+        vacios = {"libre": "No hay incidencias sin tomar en este filtro.", "mia": "No has tomado incidencias.",
+                  "tomada": "El equipo no tiene incidencias en este filtro.", "cerrada": "No hay incidencias cerradas en este filtro."}
+        controles: list[ft.Control] = []
+        if self.panel_error["inc"]:
+            controles.append(ft.Text(f"{self.panel_error['inc']} Se muestran los últimos datos.", size=11, color=C["warn_fg"]))
+        if self.inc_total > len(todas):
+            controles.append(ft.Text(f"Se cargaron {len(todas)} de {self.inc_total}: las tomadas y las más graves primero.",
+                                     size=11, color=C["text_muted"]))
+        for nombre, lista in agrupar_por_proyecto(items):
+            clave = f"inc:{nombre}"
+            cerrado = clave in self.grupos_cerrados
+            filas = [] if cerrado else [self._fila_incidencia(i) for i in lista[:self.MAX_INCIDENCIAS]]
+            if not cerrado and len(lista) > self.MAX_INCIDENCIAS:
+                filas.append(ft.Container(ft.Text(
+                    f"Se muestran {self.MAX_INCIDENCIAS} de {len(lista)}. Usa la búsqueda o los filtros.",
+                    size=11, color=C["text_muted"]), padding=10))
+            niveles = " · ".join(f"{n} {sum(1 for i in lista if i.get('Nivel') == n)}" for n in NIVELES
+                                 if any(i.get("Nivel") == n for i in lista))
+            controles.append(ft.Container(
+                content=ft.Column([
+                    ft.Container(
+                        content=ft.Row([
+                            ft.Icon(ft.Icons.CHEVRON_RIGHT if cerrado else ft.Icons.EXPAND_MORE, size=18, color=C["text_muted"]),
+                            self._encabezado_simple(nombre, len(lista), ft.Text(niveles, size=11, color=C["text_muted"])),
+                        ], spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+                        padding=ft.Padding.symmetric(horizontal=12, vertical=9), ink=True,
+                        on_click=lambda _e, k=clave: self._toggle_grupo(k),
+                    ),
+                    *filas,
+                ], spacing=0, tight=True),
+                bgcolor=C["card"], border=ft.Border.all(1, C["border"]), border_radius=12,
+                clip_behavior=ft.ClipBehavior.ANTI_ALIAS,
+            ))
+        self.contenido.controls = controles if items else [*controles, self._vacio(vacios[self.inc_situacion])]
+
+    def _fila_incidencia(self, i: dict) -> ft.Control:
+        archivo = str(i.get("Archivo") or "").replace("\\", "/").split("/")[-1]
+        veces = int(i.get("Ocurrencias") or 0)
+        empresas = int(i.get("Empresas") or 0)
+        meta = [
+            f"{archivo}:{i['Linea']}" if archivo and i.get("Linea") else archivo,
+            f"{veces} {'vez' if veces == 1 else 'veces'}",
+            f"última {hace(i.get('Ultima_Vez'))}" if hace(i.get("Ultima_Vez")) else "",
+            f"{empresas} {'empresa' if empresas == 1 else 'empresas'}" if empresas else "",
+        ]
+        libre = i.get("situacion") == "libre"
+        if libre:
+            lado: ft.Control = ft.TextButton("Tomar", on_click=lambda _e, x=i: self._confirmar_tomar(x),
+                                             style=ft.ButtonStyle(color=C["primary"], padding=6))
+        else:
+            lado = ft.Column([
+                ft.Text(str(i.get("Responsable") or i.get("Estado") or ""), size=11, color=C["text_soft"],
+                        max_lines=1, overflow=ft.TextOverflow.ELLIPSIS),
+                ft.Text(f"Tarea #{i['Tar_Cod']} · {i.get('Tar_Estado') or ''}" if i.get("Tar_Cod") else "", size=11,
+                        color=C["text_muted"], max_lines=1, overflow=ft.TextOverflow.ELLIPSIS),
+            ], spacing=2, tight=True)
+        return ft.Container(
+            content=ft.Row([
+                ft.Container(self._nivel_badge(str(i.get("Nivel") or "")), width=64),
+                ft.Column([
+                    ft.Text(str(i.get("Titulo") or f"Incidencia {i['Inc_Cod']}"), size=13, weight=ft.FontWeight.W_700,
+                            color=C["text"], max_lines=2, overflow=ft.TextOverflow.ELLIPSIS),
+                    ft.Text(" · ".join(m for m in meta if m), size=11, color=C["text_muted"],
+                            max_lines=1, overflow=ft.TextOverflow.ELLIPSIS),
+                ], spacing=2, tight=True, expand=True),
+                ft.Container(lado, width=78 if libre else 170, alignment=ft.Alignment.CENTER_RIGHT if libre else None),
+            ], spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+            padding=ft.Padding.symmetric(horizontal=10, vertical=8),
+            border=ft.Border.only(top=ft.BorderSide(1, C["border_soft"])),
+            ink=True,
+            on_click=lambda _e, x=i: self._abrir_incidencia(x),
+        )
+
+    def _abrir_incidencia(self, item: dict):
+        self._set_status("Cargando incidencia...")
+        self.page.run_thread(self._cargar_incidencia, item)
+
+    def _cargar_incidencia(self, item: dict):
+        try:
+            data = self._api_post({"accion": "detalle_incidencia", "Inc_Cod": str(item["Inc_Cod"]),
+                                   "version_agente": AGENT_VERSION}, timeout=60)
+            if data.get("status") != "ok":
+                raise RuntimeError(data.get("mensaje") or "No se pudo cargar la incidencia.")
+            self._mostrar_incidencia(data.get("data") or {})
+            self._set_status("Conectado", ok=True)
+        except Exception as e:
+            self._set_status("Error al cargar")
+            self._show_info("Incidencia", str(e))
+
+    def _mostrar_incidencia(self, d: dict):
+        def dato(nombre: str, valor) -> ft.Control:
+            return ft.Row([ft.Text(nombre, size=12, color=C["text_muted"], width=120),
+                           ft.Text(str(valor), size=12, color=C["text"], expand=True, selectable=True)],
+                          vertical_alignment=ft.CrossAxisAlignment.START)
+
+        def bloque(titulo: str, texto: str) -> list[ft.Control]:
+            return [ft.Text(titulo, size=12, weight=ft.FontWeight.BOLD, color=C["text"]),
+                    ft.Container(ft.Text(texto, size=12, color=C["text"], selectable=True, font_family="Consolas"),
+                                 bgcolor=C["muted_bg"], border_radius=8, padding=10)]
+
+        archivo = str(d.get("Archivo") or "")
+        cuerpo: list[ft.Control] = [
+            ft.Row([self._nivel_badge(str(d.get("Nivel") or "")),
+                    badge(str(d.get("Proyecto_Nombre") or "Sin proyecto"), C["muted_bg"], C["text"]),
+                    badge(str(d.get("Estado") or ""), C["info_bg"], C["info_fg"])], spacing=6, wrap=True),
+            *([dato("Archivo", f"{archivo}:{d['Linea']}" if d.get("Linea") else archivo)] if archivo else []),
+            dato("Se repitió", f"{d.get('Ocurrencias') or 0} veces · última {hace(d.get('Ultima_Vez')) or 'sin fecha'}"),
+            dato("Primera vez", hace(d.get("Primera_Vez")) or "Sin fecha"),
+            dato("Responsable", d.get("Responsable") or "Nadie la ha tomado"),
+            *([dato("Tarea", f"#{d['Tar_Cod']} · {d.get('Tar_Estado') or ''}")] if d.get("Tar_Cod") else []),
+            *([dato("Empresas", ", ".join(f"{e['nombre']} ({e['registros']})" for e in d["Empresas_Detalle"]))]
+              if d.get("Empresas_Detalle") else []),
+            *bloque("Mensaje del error", str(d.get("Mensaje") or "Sin mensaje")),
+            *(bloque("Solución propuesta", str(d["Solucion"])) if d.get("Solucion") else []),
+        ]
+        if d.get("Eventos"):
+            cuerpo.append(ft.Text("Historial", size=12, weight=ft.FontWeight.BOLD, color=C["text"]))
+            cuerpo += [ft.Text(f"{hace(e.get('fecha'))} · {e.get('detalle') or e.get('tipo')}", size=11,
+                               color=C["text_soft"], selectable=True) for e in d["Eventos"]]
+        acciones: list[ft.Control] = [ft.TextButton("Cerrar", on_click=lambda _e: self.page.pop_dialog())]
+
+        def abrir_tarea(_e):
+            self.page.pop_dialog()
+            self._open_item(int(d["Tar_Cod"]), "tarea")
+
+        def tomar(_e):
+            self.page.pop_dialog()
+            self._confirmar_tomar(d)
+
+        if d.get("situacion") == "mia" and d.get("Tar_Cod"):
+            acciones.append(ft.FilledButton("Abrir mi tarea", on_click=abrir_tarea))
+        elif d.get("situacion") == "libre":
+            acciones.append(ft.FilledButton("Tomar incidencia", on_click=tomar))
+        self.page.show_dialog(ft.AlertDialog(
+            modal=True, bgcolor=C["card"], shape=ft.RoundedRectangleBorder(radius=12),
+            title=ft.Text(str(d.get("Titulo") or "Incidencia"), size=15, color=C["text"], max_lines=3,
+                          overflow=ft.TextOverflow.ELLIPSIS),
+            content=ft.Container(
+                content=ft.Column(cuerpo, spacing=8, scroll=ft.ScrollMode.AUTO),
+                width=dialog_content_width(self.page.window.width, 640), height=430),
+            actions=acciones,
+        ))
+
+    def _confirmar_tomar(self, item: dict):
+        error = ft.Text(visible=False, color=C["danger_fg"], size=12)
+        cancelar = ft.TextButton("Cancelar", on_click=lambda _e: self.page.pop_dialog())
+
+        async def tomar(_e):
+            if boton.disabled:
+                return
+            boton.disabled = cancelar.disabled = True
+            error.visible = False
+            self.page.update()
+            try:
+                data = await asyncio.to_thread(self._api_post, {
+                    "accion": "tomar_incidencia", "Inc_Cod": str(item["Inc_Cod"]), "version_agente": AGENT_VERSION,
+                }, 60)
+            except Exception as e:
+                print("tomar incidencia:", e)
+                data = {"mensaje": "No hay conexión con Gestión. Revisa la lista antes de reintentar."}
+            if data.get("status") != "ok":
+                error.value = data.get("mensaje") or "No se pudo tomar la incidencia."
+                error.visible = True
+                boton.disabled = cancelar.disabled = False
+                self.page.update()
+                self._cargar_panel("inc", forzar=True)
+                return
+            self.page.pop_dialog()
+            self.inc_situacion = "mia"
+            self._panel_en["inicio"] = 0.0
+            self._apply_task_list(data.get("data") or {})
+            self._set_status(data.get("mensaje") or "Incidencia tomada", ok=True)
+            self._cargar_panel("inc", forzar=True)
+
+        boton = ft.FilledButton("Tomar incidencia", on_click=tomar)
+        self.page.show_dialog(ft.AlertDialog(
+            modal=True, bgcolor=C["card"], shape=ft.RoundedRectangleBorder(radius=12),
+            title=ft.Text("Tomar incidencia", color=C["text"]),
+            content=ft.Column([
+                ft.Text(str(item.get("Titulo") or ""), color=C["text"], size=13, weight=ft.FontWeight.W_700,
+                        max_lines=3, overflow=ft.TextOverflow.ELLIPSIS),
+                ft.Text("Quedará asignada a ti como tarea y el equipo verá que la tienes.", color=C["text"], size=13),
+                error,
+            ], tight=True, width=dialog_content_width(self.page.window.width, 420)),
+            actions=[cancelar, boton],
+        ))
 
     def _apply_notificaciones(self, payload: dict):
         for n in payload.get("notificaciones") or []:
@@ -4159,6 +4673,7 @@ class ExaMonitorApp:
                 self.capacitaciones = payload.get("capacitaciones") or []
                 self.puede_crear_capacitacion = bool(payload.get("puede_crear_capacitacion"))
                 self.puede_gestionar_capacitacion = bool(payload.get("puede_gestionar_capacitacion"))
+                self.puede_tomar_incidencias = bool(payload.get("puede_tomar_incidencias"))
                 self.asignables = payload.get("asignables") or []
                 self.equipo = payload.get("equipo") or self.asignables or []
                 self.permisos_tarea = payload.get("permisos_tarea") or {}
@@ -4173,9 +4688,12 @@ class ExaMonitorApp:
                 self.forzar_bandeja = int(dev.get("Mon_Forzar_Bandeja", 1))
                 self.permitir_salir = int(dev.get("Mon_Permitir_Salir", 0))
                 self.tf_pass.value = ""
+                self.login_error.visible = False
+                self._panel_reiniciar()
                 self._update_ui_after_login()
                 self._apply_notificaciones(payload)
                 self._start_background_workers()
+                self._cargar_panel()
             else:
                 msg = data.get("mensaje", "Error de autenticación.")
                 self.login_error.value = msg
@@ -4197,27 +4715,37 @@ class ExaMonitorApp:
             self._heartbeat_once(force_ui=True)
 
     def _start_background_workers(self):
-        if self._workers_started:
-            return
-        self._workers_started = True
-        threading.Thread(target=self._heartbeat_loop, daemon=True).start()
-        threading.Thread(target=self._telemetria_loop, daemon=True).start()
-        threading.Thread(target=self._activity_loop, daemon=True).start()
+        self._generacion += 1
+        for hilo in (self._heartbeat_loop, self._telemetria_loop, self._activity_loop):
+            threading.Thread(target=hilo, args=(self._generacion,), daemon=True).start()
 
-    def _activity_loop(self):
-        while self.running and self.is_authenticated:
+    def _despertar_ui(self):
+        """Los cambios hechos desde un hilo propio esperan a que el bucle de Flet despierte."""
+        async def nada():
+            pass
+        try:
+            self.page.run_task(nada)
+        except Exception as e:
+            print("despertar ui:", e)
+
+    def _vigente(self, generacion: int) -> bool:
+        return self.running and self.is_authenticated and generacion == self._generacion
+
+    def _activity_loop(self, generacion: int):
+        while self._vigente(generacion):
             try:
                 self._sample_activity()
             except Exception as e:
                 print("actividad:", e)
             time.sleep(20)
 
-    def _heartbeat_loop(self):
-        while self.running and self.is_authenticated:
+    def _heartbeat_loop(self, generacion: int):
+        while self._vigente(generacion):
             try:
                 self._heartbeat_once(force_ui=False)
             except Exception as e:
                 print("heartbeat:", e)
+            self._despertar_ui()
             time.sleep(max(5, int(self.config.get("poll_interval_seconds", 10))))
 
     def _heartbeat_once(self, force_ui: bool):
@@ -4225,24 +4753,22 @@ class ExaMonitorApp:
             per = int((self.dev_data or {}).get("Per_Cod") or 0)
             if per <= 0:
                 return
-            url = build_api_url(self.config.get("server_url"), self.config.get("api_path"))
-            resp = requests.post(
-                url,
-                data={
-                    "accion": "heartbeat",
-                    "Per_Cod": str(per),
-                    "ventana_activa": (self._fg_title or "EXA Monitor")[:250],
-                    "proceso_activo": (self._fg_process or "ExaMonitor.exe")[:95],
-                    "es_ide": "0",
-                    "mac_address": self.mac_address,
-                    "version_agente": AGENT_VERSION,
-                },
-                timeout=12,
-            )
-            data = resp.json()
-            if data.get("status") != "ok":
+            generacion = self._generacion
+            ventana, proceso = self._presencia()
+            data = self._api_post({
+                "accion": "heartbeat",
+                "Per_Cod": str(per),
+                "ventana_activa": ventana,
+                "proceso_activo": proceso,
+                "es_ide": "0",
+                "mac_address": self.mac_address,
+                "version_agente": AGENT_VERSION,
+            }, timeout=12)
+            if data.get("status") != "ok" or generacion != self._generacion:
                 return
             payload = data.get("data", {}) or {}
+            if payload.get("sesion_monitor"):
+                self.sesion_monitor = payload["sesion_monitor"]
             self.admin_mon_active = int(payload.get("Mon_Activo", self.admin_mon_active))
             reunion_antes = self.reunion.activa
             self.interval_minutes = max(1, int(payload.get("Mon_Intervalo_Minutos", self.interval_minutes)))
@@ -4253,6 +4779,7 @@ class ExaMonitorApp:
             self.capacitaciones = payload.get("capacitaciones") or []
             self.puede_crear_capacitacion = bool(payload.get("puede_crear_capacitacion"))
             self.puede_gestionar_capacitacion = bool(payload.get("puede_gestionar_capacitacion"))
+            self.puede_tomar_incidencias = bool(payload.get("puede_tomar_incidencias"))
             if payload.get("Rol") and isinstance(self.dev_data, dict):
                 self.dev_data["Rol"] = payload.get("Rol")
             if payload.get("permisos_tarea") is not None:
@@ -4269,6 +4796,7 @@ class ExaMonitorApp:
                     self._set_status("Conectado", ok=True)
                 self._apply_rol_ui()
                 self._refresh_tasks_ui()
+                self._cargar_panel(forzar=force_ui)
                 if force_ui:
                     self._set_status(f"{len(self.tasks_list)} Asignaciones", ok=True)
                 for n in notes:
@@ -4279,20 +4807,20 @@ class ExaMonitorApp:
             except Exception as err:
                 print("ui refresh:", err)
 
-    def _telemetria_loop(self):
-        while self.running and self.is_authenticated:
+    def _telemetria_loop(self, generacion: int):
+        while self._vigente(generacion):
             try:
                 if int(self.admin_mon_active) == 1:
                     self._subir_telemetria()
             except Exception as e:
                 print("telemetria:", e)
+            self._despertar_ui()
             time.sleep(max(60, int(self.interval_minutes) * 60))
 
     def _subir_telemetria(self):
         per = int((self.dev_data or {}).get("Per_Cod") or 0)
         if per <= 0:
             return
-        url = build_api_url(self.config.get("server_url"), self.config.get("api_path"))
         porc, ventana, proceso, clicks, teclas = self._consume_activity()
         data = {
             "accion": "subir_telemetria",
@@ -4322,11 +4850,7 @@ class ExaMonitorApp:
             except Exception as e:
                 print("captura pantalla:", e)
         try:
-            resp = requests.post(url, data=data, files=files, timeout=45)
-            try:
-                payload = resp.json()
-            except Exception:
-                payload = {}
+            payload = self._api_post(data, timeout=45, files=files)
             if payload.get("status") == "ok":
                 info = payload.get("data") or {}
                 if files and not info.get("captura_guardada"):

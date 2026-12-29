@@ -5,6 +5,7 @@ import {
   REUNION_MAX_MINUTOS,
   estadoReunion,
   iniciarReunion,
+  presenciaVisible,
   reunionActiva,
   reunionVencida,
   reunionesActivas,
@@ -98,6 +99,12 @@ describe("reuniones de monitoreo", () => {
     const activas = await reunionesActivas(prisma, [7, 8, 9], min(3));
     assert.deepEqual([...activas.keys()], [8]);
     assert.equal((await reunionesActivas(prisma, [], min(3))).size, 0);
+  });
+
+  it("en reunión no conserva la ventana ni el programa", () => {
+    const p = { perCod: 7, ventana: "Banco", proceso: "chrome.exe", esIde: 1 };
+    assert.deepEqual(presenciaVisible(p, true), { perCod: 7, ventana: "", proceso: "", esIde: 0 });
+    assert.equal(presenciaVisible(p, false), p);
   });
 
   it("describe el estado para ExaMonitor y Gestión", () => {

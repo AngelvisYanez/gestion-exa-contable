@@ -26,6 +26,7 @@ export const ROLE_PERMISSION_KEYS = [
   "incidencias.ver",
   "incidencias.gestionar",
   "whatsapp.ver",
+  "incidencias.tomar",
 ] as const;
 
 export type RolePermissionKey = (typeof ROLE_PERMISSION_KEYS)[number];
@@ -35,11 +36,12 @@ export type RolePermissions = Record<RolePermissionKey, boolean>;
 const LEGACY_KEY_COUNT = 10;
 const VERSION_3_KEY_COUNT = 18;
 const VERSION_4_KEY_COUNT = 20;
+const VERSION_5_KEY_COUNT = 21;
 
 /**
- * Version de la cookie de permisos. La 5 agrega whatsapp.ver.
+ * Version de la cookie de permisos. La 5 agrega whatsapp.ver y la 6, incidencias.tomar.
  */
-export const PERMISSIONS_VERSION = 5;
+export const PERMISSIONS_VERSION = 6;
 
 export type RolePermissionInfo = {
   key: RolePermissionKey;
@@ -70,6 +72,7 @@ export const ROLE_PERMISSION_CATALOG: RolePermissionInfo[] = [
   { key: "configuracion.administrar", modulo: "Configuracion", accion: "Administrar", descripcion: "Usuarios, permisos y ajustes de la gestion." },
   { key: "incidencias.ver", modulo: "Incidencias", accion: "Ver", descripcion: "Consultar la bandeja, el detalle y el historial de incidencias." },
   { key: "incidencias.gestionar", modulo: "Incidencias", accion: "Gestionar", descripcion: "Sincronizar el log, cambiar estados y analizar incidencias. Crear tareas, registrar hitos y solicitar correcciones requiere además el permiso de crear tareas." },
+  { key: "incidencias.tomar", modulo: "Incidencias", accion: "Tomar en ExaMonitor", descripcion: "Ver las incidencias en ExaMonitor y tomarlas: se crea una tarea asignada a quien la toma. No abre la página web de Incidencias." },
   { key: "whatsapp.ver", modulo: "WhatsApp", accion: "Configurar", descripcion: "Conectar WAHA, grupo, bot y notificaciones de Gestión." },
 ];
 
@@ -130,6 +133,7 @@ const DEFAULTS: Record<UserRole, RolePermissions> = {
     "incidencias.ver": false,
     "incidencias.gestionar": false,
     "whatsapp.ver": false,
+    "incidencias.tomar": false,
   },
   developer: {
     "tareas.ver": true,
@@ -154,6 +158,7 @@ const DEFAULTS: Record<UserRole, RolePermissions> = {
     "incidencias.ver": false,
     "incidencias.gestionar": false,
     "whatsapp.ver": false,
+    "incidencias.tomar": true,
   },
 };
 
@@ -198,7 +203,7 @@ export function decodeRolePermissions(
     // Una cookie vieja trae solo los primeros permisos; los nuevos usan el valor inicial.
     const count = encoded.length;
     if (
-      [ROLE_PERMISSION_KEYS.length, VERSION_4_KEY_COUNT, VERSION_3_KEY_COUNT, LEGACY_KEY_COUNT].includes(
+      [ROLE_PERMISSION_KEYS.length, VERSION_5_KEY_COUNT, VERSION_4_KEY_COUNT, VERSION_3_KEY_COUNT, LEGACY_KEY_COUNT].includes(
         count
       )
     ) {

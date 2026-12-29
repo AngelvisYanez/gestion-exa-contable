@@ -57,6 +57,11 @@ export function estadoReunion(reunion: Pick<ReunionActiva, "Reu_Inicio"> | null)
   };
 }
 
+/** En reunión solo se conserva la conexión: ni ventana ni programa. */
+export function presenciaVisible<T extends { ventana: string; proceso: string; esIde: number }>(presencia: T, enReunion: boolean): T {
+  return enReunion ? { ...presencia, ventana: "", proceso: "", esIde: 0 } : presencia;
+}
+
 /** Cierra en su límite las reuniones que pasaron de REUNION_MAX_MINUTOS. */
 export async function cerrarReunionesVencidas(prisma: PrismaClient, now: Date = new Date()) {
   const corte = new Date(now.getTime() - REUNION_MAX_MINUTOS * 60_000);

@@ -37,10 +37,17 @@ describe("permisos por rol", () => {
     assert.equal(permissions["monitoreo.ver"], true);
   });
 
+  it("tomar incidencias en ExaMonitor viene activo para encargado y desarrollador", () => {
+    assert.deepEqual(
+      (["manager", "developer", "atencion"] as const).map((r) => defaultRolePermissions(r)["incidencias.tomar"]),
+      [true, true, false]
+    );
+  });
+
   it("publica Ver y Gestionar en Incidencias y exige Ver para gestionar", () => {
     assert.deepEqual(
       ROLE_PERMISSION_CATALOG.filter(({ modulo }) => modulo === "Incidencias").map(({ key, accion }) => [key, accion]),
-      [["incidencias.ver", "Ver"], ["incidencias.gestionar", "Gestionar"]]
+      [["incidencias.ver", "Ver"], ["incidencias.gestionar", "Gestionar"], ["incidencias.tomar", "Tomar en ExaMonitor"]]
     );
     for (const role of ["atencion", "developer"] as const) {
       assert.equal(hasRolePermission({ role }, "incidencias.ver"), false);

@@ -1085,7 +1085,7 @@ export async function listIncidenciaEventos(dbDis: string, incCod: number) {
   return rows.map((row) => ({ ...row, Eve_Fecha: iso(row.Eve_Fecha) }));
 }
 
-async function addIncidenciaEvento(dbDis: string, incCod: number, tipo: string, detalle: string, referencia?: string, tx?: Prisma.TransactionClient) {
+export async function addIncidenciaEvento(dbDis: string, incCod: number, tipo: string, detalle: string, referencia?: string, tx?: Prisma.TransactionClient) {
   const prisma = tx ?? getPrisma(sanitizeDbDis(dbDis));
   await prisma.$executeRawUnsafe(
     `INSERT INTO aud_incidencias_eventos (Inc_Cod, Eve_Tipo, Eve_Detalle, Eve_Referencia, Eve_Fecha)
@@ -1258,6 +1258,12 @@ export class ProyectoInactivoError extends Error {
   }
 }
 
+export class IncidenciaTomadaError extends Error {
+  constructor(mensaje = "Otra persona acaba de tomar esta incidencia. Actualiza la lista.") {
+    super(mensaje);
+  }
+}
+
 /** Bloquea acciones sobre incidencias de un proyecto deshabilitado. */
 export async function verificarProyectoActivo(dbDis: string, incCod: number) {
   const db = sanitizeDbDis(dbDis);
@@ -1296,7 +1302,7 @@ export async function reiniciarIncidencias(dbDis: string, proyecto: IncProyecto)
 
 export async function listIncidencias(
   dbDis: string,
-  opts: { estado?: string; nivel?: string; proyecto?: string; fechaDesde?: string; fechaHasta?: string; q?: string; sync?: boolean } = {}
+  opts: { estado?: string; nivel?: string; proyecto?: string; fechaDesde?: string; fechaHasta?: string; q?: string; sync?: boolean; tomadasPrimero?: boolean } = {}
 ): Promise<{
   incidencias: IncidenciaView[];
   kpis: { total: number; nuevas: number; fatales: number; conTarea: number; ignoradas: number };
@@ -1395,6 +1401,7 @@ export async function listIncidencias(
      FROM aud_incidencias
      WHERE ${where.join(" AND ")}
      ORDER BY
+       ${opts.tomadasPrimero ? "(COALESCE(Tar_Cod, 0) > 0 AND Inc_Estado NOT IN ('Resuelta', 'Ignorada')) DESC," : ""}
        FIELD(Inc_Nivel, 'Fatal', 'Error', 'Warning', 'Notice') ASC,
        Inc_Ultima_Vez DESC
      LIMIT 400`,
@@ -1899,7 +1906,27 @@ Devuelve solo texto plano con:
   };
 }
 
-export async function crearTareaDesdeIncidencia(
+const filas = new Map<string, Promise<unknown>>();
+
+/** Ejecuta de una en una las operaciones con la misma clave (Gestión corre en un solo proceso). */
+export function enFila<T>(clave: string, fn: () => Promise<T>): Promise<T> {
+  const actual = (filas.get(clave) ?? Promise.resolve()).catch(() => undefined).then(fn);
+  filas.set(clave, actual);
+  const limpiar = () => {
+    if (filas.get(clave) === actual) filas.delete(clave);
+  };
+  actual.then(limpiar, limpiar);
+  return actual;
+}
+
+type DatosTareaIncidencia = Parameters<typeof crearTareaSinFila>[1];
+
+/** Dos personas a la vez, en la web o en ExaMonitor, no generan dos tareas. */
+export function crearTareaDesdeIncidencia(dbDis: string, data: DatosTareaIncidencia) {
+  return enFila(`tarea:${data.incCod || data.fingerprint}`, () => crearTareaSinFila(dbDis, data));
+}
+
+async function crearTareaSinFila(
   dbDis: string,
   data: {
     incCod?: number;
@@ -1969,16 +1996,34 @@ export async function crearTareaDesdeIncidencia(
     .filter((x) => x != null)
     .join("\n");
 
-  const tarea = await createTarea(db, {
-    titulo: shortTitle,
-    descripcion,
-    prioridad,
-    // createTarea pone Asignado solo si hay perCodAsignar (y crea la fila)
-    estado: "Pendiente",
-    empCod: tasksEmpCod(),
-    usuCreador: data.usuCreador,
-    perCodAsignar: data.perCodAsignar,
-  });
+  // Se reclama antes de crear. "Tarea creada" sin tarea es un estado puesto a mano: se puede tomar.
+  const reclamada = row.Inc_Estado === "Tarea creada" || await prisma.$executeRawUnsafe(
+    `UPDATE aud_incidencias SET Inc_Estado = 'Tarea creada'
+     WHERE Inc_Cod = ? AND Inc_Est = 'A' AND COALESCE(Tar_Cod, 0) = 0 AND Inc_Estado <> 'Tarea creada'`,
+    row.Inc_Cod
+  );
+  if (!Number(reclamada)) throw new IncidenciaTomadaError();
+
+  let tarea: Awaited<ReturnType<typeof createTarea>>;
+  try {
+    tarea = await createTarea(db, {
+      titulo: shortTitle,
+      descripcion,
+      prioridad,
+      // createTarea pone Asignado solo si hay perCodAsignar (y crea la fila)
+      estado: "Pendiente",
+      empCod: tasksEmpCod(),
+      usuCreador: data.usuCreador,
+      perCodAsignar: data.perCodAsignar,
+    });
+  } catch (err) {
+    await prisma.$executeRawUnsafe(
+      `UPDATE aud_incidencias SET Inc_Estado = ? WHERE Inc_Cod = ? AND COALESCE(Tar_Cod, 0) = 0`,
+      row.Inc_Estado === "Tarea creada" ? "Nueva" : row.Inc_Estado,
+      row.Inc_Cod
+    );
+    throw err;
+  }
 
   await prisma.$executeRawUnsafe(
     `UPDATE aud_incidencias

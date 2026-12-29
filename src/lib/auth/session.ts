@@ -128,10 +128,17 @@ export async function parseSessionToken(
   }
 }
 
-export async function createMonitorSessionToken(user: ExaAuthUser): Promise<string | null> {
+/** ExaMonitor no guarda la contraseña: la sesión dura una semana y se renueva mientras se usa. */
+export const MONITOR_SESSION_MS = 1000 * 60 * 60 * 24 * 7;
+
+export async function createMonitorSessionToken(
+  user: Omit<ExaAuthUser, "teamName">,
+  ahora = Date.now()
+): Promise<string | null> {
   const key = process.env.AUTH_SECRET;
   if (!key) return null;
-  return signPayload(JSON.stringify(toCompact(user)), `monitor:${key}`);
+  const datos = { ...toCompact(user as ExaAuthUser), e: ahora + MONITOR_SESSION_MS };
+  return signPayload(JSON.stringify(datos), `monitor:${key}`);
 }
 
 export async function getMonitorSession(req: NextRequest): Promise<SessionData | null> {

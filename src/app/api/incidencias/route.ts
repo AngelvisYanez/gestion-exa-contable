@@ -15,6 +15,7 @@ import {
   proponerCorreccionCursor,
   crearTareaDesdeIncidencia,
   esIncProyecto,
+  IncidenciaTomadaError,
   listIncidencias,
   ProyectoInactivoError,
   verificarProyectoActivo,
@@ -214,7 +215,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ success: false, message: "Accion desconocida" }, { status: 400 });
   } catch (err) {
     const mensaje = err instanceof Error ? err.message : "Error";
-    const status = err instanceof GeminiGenerationError ? err.status : err instanceof ProyectoInactivoError ? 409 : 500;
+    const status = err instanceof GeminiGenerationError ? err.status : err instanceof ProyectoInactivoError || err instanceof IncidenciaTomadaError ? 409 : 500;
     return NextResponse.json({ success: false, message: mensaje }, { status });
   }
 }
